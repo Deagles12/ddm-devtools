@@ -1,0 +1,1116 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const version = "0.1.0"
+const maxFile = 8 << 20
+const maxLog = 32 << 20
+const maxFiles = 100000
+const maxResults = 100
+
+type obj = map[string]any
+type Token struct {
+	S    string
+	Line int
+}
+type Method struct {
+	Name      string `json:"name"`
+	Signature string `json:"signature"`
+	Line      int    `json:"line"`
+}
+type Class struct {
+	Name    string   `json:"name"`
+	Base    string   `json:"base,omitempty"`
+	Modded  bool     `json:"modded,omitempty"`
+	File    string   `json:"file"`
+	Line    int      `json:"line"`
+	Module  string   `json:"module,omitempty"`
+	Methods []Method `json:"methods,omitempty"`
+	Root    string   `json:"root"`
+}
+type Finding struct {
+	File    string `json:"file"`
+	Line    int    `json:"line,omitempty"`
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+type Entry struct {
+	Size    int64
+	Mod     time.Time
+	Classes []Class
+	Issues  []Finding
+}
+type Engine struct {
+	mu                   sync.Mutex
+	roots                []string
+	entries              map[string]Entry
+	byName               map[string][]Class
+	methods              map[string][]Class
+	last                 time.Time
+	hits, reads, lookups int
+	skipped              int
+	problems             []string
+}
+
+func canonical(p string) (string, error) {
+	a, e := filepath.Abs(p)
+	if e != nil {
+		return "", e
+	}
+	return filepath.EvalSymlinks(a)
+}
+func within(root, p string) bool {
+	r, e := filepath.Rel(root, p)
+	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
+}
+func newEngine(roots []string) (*Engine, error) {
+	e := &Engine{entries: map[string]Entry{}, byName: map[string][]Class{}, methods: map[string][]Class{}}
+	for _, p := range roots {
+		a, err := canonical(p)
+		if err != nil {
+			return nil, fmt.Errorf("root %q: %w", p, err)
+		}
+		st, err := os.Stat(a)
+		if err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("root must be a directory: %s", a)
+		}
+		dup := false
+		for _, r := range e.roots {
+			if within(r, a) && within(a, r) {
+				dup = true
+			}
+		}
+		if !dup {
+			e.roots = append(e.roots, a)
+		}
+	}
+	if len(e.roots) == 0 {
+		return nil, errors.New("at least one explicit --root is required for MCP")
+	}
+	return e, nil
+}
+func (e *Engine) safe(p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(e.roots[0], p)
+	}
+	a, err := canonical(p)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range e.roots {
+		if within(r, a) {
+			return a, nil
+		}
+	}
+	return "", errors.New("path outside configured roots")
+}
+func skipDir(name string) bool {
+	switch strings.ToLower(name) {
+	case ".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "target":
+		return true
+	}
+	return false
+}
+func isIdent(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+func lex(s string) ([]Token, []Finding) {
+	var out []Token
+	var issues []Finding
+	line := 1
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '\n' {
+			line++
+			i++
+			continue
+		}
+		if c <= 32 {
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '/' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
+			start := line
+			i += 2
+			closed := false
+			for i < len(s) {
+				if i+1 < len(s) && s[i] == '*' && s[i+1] == '/' {
+					i += 2
+					closed = true
+					break
+				}
+				if s[i] == '\n' {
+					line++
+				}
+				i++
+			}
+			if !closed {
+				issues = append(issues, Finding{Line: start, Kind: "lexical", Message: "Unclosed block comment"})
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			start := i
+			ln := line
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					if s[i+1] == '\n' {
+						line++
+					}
+					i += 2
+					continue
+				}
+				if s[i] == '\n' {
+					line++
+				}
+				if s[i] == c {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				issues = append(issues, Finding{Line: ln, Kind: "lexical", Message: "Unclosed quoted string"})
+			}
+			out = append(out, Token{s[start:i], ln})
+			continue
+		}
+		start := i
+		if isIdent(c) {
+			for i < len(s) && isIdent(s[i]) {
+				i++
+			}
+		} else {
+			i++
+		}
+		out = append(out, Token{s[start:i], line})
+	}
+	return out, issues
+}
+func module(path string) string {
+	for _, p := range strings.Split(filepath.ToSlash(path), "/") {
+		switch strings.ToLower(p) {
+		case "1_core", "2_gamelib", "3_game", "4_world", "5_mission":
+			return p
+		}
+	}
+	return ""
+}
+func delimiters(t []Token) []Finding {
+	var stack []Token
+	var issues []Finding
+	pairs := map[string]string{"}": "{", ")": "(", "]": "["}
+	for _, x := range t {
+		switch x.S {
+		case "{", "(", "[":
+			stack = append(stack, x)
+		case "}", ")", "]":
+			if len(stack) == 0 || stack[len(stack)-1].S != pairs[x.S] {
+				issues = append(issues, Finding{Line: x.Line, Kind: "delimiter", Message: "Unexpected " + x.S})
+			} else {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	for _, x := range stack {
+		issues = append(issues, Finding{Line: x.Line, Kind: "delimiter", Message: "Unclosed " + x.S})
+	}
+	return issues
+}
+func matching(t []Token, i int, open, close string) int {
+	d := 0
+	for j := i; j < len(t); j++ {
+		if t[j].S == open {
+			d++
+		}
+		if t[j].S == close {
+			d--
+			if d == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+func signature(t []Token) string {
+	p := make([]string, len(t))
+	for i, x := range t {
+		p[i] = x.S
+	}
+	s := strings.Join(p, " ")
+	s = strings.NewReplacer(" (", "(", "( ", "(", " )", ")", " ,", ",", " <", "<", "< ", "<", " >", ">", " [", "[", " ]", "]", "~ ", "~").Replace(s)
+	if len(s) > 512 {
+		s = s[:512] + "…"
+	}
+	return s
+}
+func parseMethods(t []Token, start, end int) []Method {
+	var out []Method
+	seg := start
+	for i := start; i < end; i++ {
+		switch t[i].S {
+		case "{":
+			j := matching(t, i, "{", "}")
+			if j < 0 || j >= end {
+				return out
+			}
+			i = j
+			seg = i + 1
+		case ";":
+			seg = i + 1
+		case "(":
+			if i <= seg || !isIdent(t[i-1].S[0]) {
+				continue
+			}
+			j := matching(t, i, "(", ")")
+			if j < 0 || j >= end {
+				return out
+			}
+			if j+1 < end && (t[j+1].S == "{" || t[j+1].S == ";") {
+				valid := true
+				for k := seg; k < i; k++ {
+					if t[k].S == "=" || t[k].S == "#" || t[k].S == "class" {
+						valid = false
+					}
+				}
+				if valid {
+					n := t[i-1].S
+					if i >= 2 && t[i-2].S == "~" {
+						n = "~" + n
+					}
+					out = append(out, Method{n, signature(t[seg : j+1]), t[i-1].Line})
+				}
+			}
+			i = j
+		}
+	}
+	return out
+}
+func parseScript(s, path, root string) ([]Class, []Finding) {
+	t, issues := lex(s)
+	issues = append(issues, delimiters(t)...)
+	var classes []Class
+	for i := 0; i+1 < len(t); i++ {
+		if t[i].S != "class" || !isIdent(t[i+1].S[0]) {
+			continue
+		}
+		c := Class{Name: t[i+1].S, File: path, Root: root, Line: t[i].Line, Module: module(path), Modded: i > 0 && t[i-1].S == "modded"}
+		j := i + 2
+		if j+1 < len(t) && t[j].S == ":" {
+			c.Base = t[j+1].S
+			j += 2
+		}
+		for j < len(t) && t[j].S != "{" && t[j].S != ";" && j-i < 64 {
+			j++
+		}
+		if j >= len(t) || t[j].S != "{" {
+			continue
+		}
+		k := matching(t, j, "{", "}")
+		if k < 0 {
+			continue
+		}
+		c.Methods = parseMethods(t, j+1, k)
+		classes = append(classes, c)
+	}
+	for i := range issues {
+		issues[i].File = path
+	}
+	return classes, issues
+}
+func readBound(p string, limit int64) ([]byte, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if st.Size() > limit {
+		return nil, fmt.Errorf("file exceeds %d byte limit", limit)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(b)) > limit {
+		return nil, errors.New("file exceeds limit")
+	}
+	return b, err
+}
+func (e *Engine) refresh(force bool) obj {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	start := time.Now()
+	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
+		return e.statsLocked(false, time.Since(start))
+	}
+	next := map[string]Entry{}
+	e.skipped = 0
+	e.problems = nil
+	seen := map[string]bool{}
+	for _, root := range e.roots {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				e.skipped++
+				if len(e.problems) < 20 {
+					e.problems = append(e.problems, err.Error())
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if p != root {
+					if _, er := e.safe(p); er != nil {
+						e.skipped++
+						return filepath.SkipDir
+					}
+				}
+				if p != root && skipDir(d.Name()) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(p), ".c") {
+				return nil
+			}
+			if len(next) >= maxFiles {
+				return errors.New("index file limit reached")
+			}
+			a, err := e.safe(p)
+			if err != nil {
+				e.skipped++
+				return nil
+			}
+			if seen[a] {
+				return nil
+			}
+			seen[a] = true
+			st, err := d.Info()
+			if err != nil || st.Size() > maxFile {
+				e.skipped++
+				return nil
+			}
+			old, ok := e.entries[a]
+			if ok && old.Size == st.Size() && old.Mod.Equal(st.ModTime()) && !force {
+				e.hits++
+				next[a] = old
+				return nil
+			}
+			b, err := readBound(a, maxFile)
+			if err != nil || !utf8.Valid(b) {
+				e.skipped++
+				return nil
+			}
+			cls, issues := parseScript(string(b), a, root)
+			next[a] = Entry{st.Size(), st.ModTime(), cls, issues}
+			e.reads++
+			return nil
+		})
+		if err != nil {
+			e.problems = append(e.problems, err.Error())
+		}
+	}
+	e.entries = next
+	e.byName = map[string][]Class{}
+	e.methods = map[string][]Class{}
+	paths := make([]string, 0, len(next))
+	for p := range next {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		for _, c := range next[p].Classes {
+			key := strings.ToLower(c.Name)
+			e.byName[key] = append(e.byName[key], c)
+			for _, m := range c.Methods {
+				k := strings.ToLower(m.Name)
+				e.methods[k] = append(e.methods[k], c)
+			}
+		}
+	}
+	e.last = time.Now()
+	return e.statsLocked(true, time.Since(start))
+}
+func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
+	n, m := 0, 0
+	for _, cs := range e.byName {
+		n += len(cs)
+		for _, c := range cs {
+			m += len(c.Methods)
+		}
+	}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "cache_policy": "RAM index; metadata refresh every 5s; force refresh reparses all"}
+}
+func limit(n int) int {
+	if n <= 0 {
+		return 20
+	}
+	if n > maxResults {
+		return maxResults
+	}
+	return n
+}
+func (e *Engine) ensureIndex() {
+	e.mu.Lock()
+	fresh := !e.last.IsZero() && time.Since(e.last) < 5*time.Second
+	e.mu.Unlock()
+	if !fresh {
+		e.refresh(false)
+	}
+}
+func (e *Engine) find(q string, n int, method bool, class string, exact bool) (obj, error) {
+	if strings.TrimSpace(q) == "" {
+		return nil, errors.New("query required")
+	}
+	e.ensureIndex()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
+	q = strings.ToLower(q)
+	idx := e.byName
+	if method {
+		idx = e.methods
+	}
+	keys := make([]string, 0)
+	if exact {
+		if _, ok := idx[q]; ok {
+			keys = append(keys, q)
+		}
+	} else {
+		for k := range idx {
+			if strings.Contains(k, q) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i] == q {
+			return keys[j] != q
+		}
+		if keys[j] == q {
+			return false
+		}
+		return keys[i] < keys[j]
+	})
+	results := []obj{}
+	total := 0
+	seen := map[string]bool{}
+	for _, k := range keys {
+		for _, c := range idx[k] {
+			if class != "" && !strings.EqualFold(c.Name, class) {
+				continue
+			}
+			if method {
+				for _, m := range c.Methods {
+					if strings.ToLower(m.Name) != k {
+						continue
+					}
+					id := fmt.Sprintf("%s:%d:%s", c.File, m.Line, m.Signature)
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					total++
+					if len(results) < limit(n) {
+						results = append(results, obj{"class": c.Name, "method": m, "file": c.File, "module": c.Module, "modded": c.Modded})
+					}
+				}
+			} else {
+				total++
+				if len(results) < limit(n) {
+					results = append(results, obj{"name": c.Name, "base": c.Base, "modded": c.Modded, "file": c.File, "line": c.Line, "module": c.Module, "method_count": len(c.Methods)})
+				}
+			}
+		}
+	}
+	return obj{"results": results, "total": total, "truncated": total > len(results), "note": "Heuristic source index, not compiler; modded declarations kept separately"}, nil
+}
+func (e *Engine) describe(q string, n int) (obj, error) {
+	if q == "" {
+		return nil, errors.New("class required")
+	}
+	e.ensureIndex()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
+	cs := e.byName[strings.ToLower(q)]
+	res := []obj{}
+	for _, c := range cs {
+		if len(res) >= limit(n) {
+			break
+		}
+		m := c.Methods
+		if len(m) > limit(n) {
+			m = m[:limit(n)]
+		}
+		res = append(res, obj{"name": c.Name, "base": c.Base, "modded": c.Modded, "file": c.File, "line": c.Line, "module": c.Module, "methods": m, "method_count": len(c.Methods)})
+	}
+	return obj{"declarations": res, "total": len(cs), "note": "Methods limited per declaration; use find_method or read_source for details"}, nil
+}
+func (e *Engine) inheritance(q string, n int) (obj, error) {
+	if q == "" {
+		return nil, errors.New("class required")
+	}
+	e.ensureIndex()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
+	nodes := []obj{}
+	queue := []string{q}
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(nodes) < limit(n) {
+		name := queue[0]
+		queue = queue[1:]
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		cs := e.byName[key]
+		if len(cs) == 0 {
+			nodes = append(nodes, obj{"class": name, "unresolved": true})
+			continue
+		}
+		for _, c := range cs {
+			if len(nodes) >= limit(n) {
+				break
+			}
+			nodes = append(nodes, obj{"class": c.Name, "base": c.Base, "modded": c.Modded, "file": c.File, "line": c.Line})
+			if c.Base != "" {
+				queue = append(queue, c.Base)
+			}
+		}
+	}
+	return obj{"nodes": nodes, "note": "Explicit base declarations only; actual modded order depends on load order; unresolved is not necessarily an error"}, nil
+}
+func (e *Engine) source(p string, from, to int) (obj, error) {
+	a, err := e.safe(p)
+	if err != nil {
+		return nil, err
+	}
+	b, err := readBound(a, maxFile)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(b) {
+		return nil, errors.New("not UTF-8 text")
+	}
+	lines := strings.Split(string(b), "\n")
+	if from < 1 {
+		from = 1
+	}
+	if to < from {
+		to = from + 39
+	}
+	if to-from > 199 {
+		to = from + 199
+	}
+	if from > len(lines) {
+		return nil, errors.New("start beyond end of file")
+	}
+	if to > len(lines) {
+		to = len(lines)
+	}
+	out := []string{}
+	size := 0
+	actual := from - 1
+	for i := from; i <= to; i++ {
+		s := fmt.Sprintf("%d: %s", i, strings.TrimRight(lines[i-1], "\r"))
+		if len(s) > 2000 {
+			s = string([]rune(s)[:min(1000, len([]rune(s)))]) + " [line truncated]"
+		}
+		if size+len(s) > 12000 {
+			break
+		}
+		out = append(out, s)
+		size += len(s)
+		actual = i
+	}
+	return obj{"file": a, "from": from, "to": actual, "total_lines": len(lines), "lines": out, "truncated": actual < to}, nil
+}
+
+var issueRE = regexp.MustCompile(`(?i)(\b(error|exception|fatal|warning)\b|can't compile|cannot compile|undefined (function|variable)|null pointer|script error|crash)`)
+var stampRE = regexp.MustCompile(`^\s*(?:\d{4}[-./]\d{2}[-./]\d{2}\s+)?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\s*`)
+
+func (e *Engine) logs(path string, n int) (obj, error) {
+	a, err := e.safe(path)
+	if err != nil {
+		return nil, err
+	}
+	b, err := readBound(a, maxLog)
+	if err != nil {
+		return nil, err
+	}
+	type group struct {
+		Message string `json:"message"`
+		Count   int    `json:"count"`
+		First   int    `json:"first_line"`
+		Last    int    `json:"last_line"`
+	}
+	groups := map[string]*group{}
+	matches := 0
+	for i, l := range strings.Split(string(b), "\n") {
+		if !issueRE.MatchString(l) {
+			continue
+		}
+		matches++
+		msg := strings.TrimSpace(stampRE.ReplaceAllString(l, ""))
+		if len(msg) > 1000 {
+			msg = string([]rune(msg)[:min(500, len([]rune(msg)))]) + "…"
+		}
+		if g := groups[msg]; g != nil {
+			g.Count++
+			g.Last = i + 1
+		} else {
+			groups[msg] = &group{msg, 1, i + 1, i + 1}
+		}
+	}
+	out := make([]*group, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count == out[j].Count {
+			return out[i].First < out[j].First
+		}
+		return out[i].Count > out[j].Count
+	})
+	if len(out) > limit(n) {
+		out = out[:limit(n)]
+	}
+	return obj{"file": a, "matching_lines": matches, "unique_messages": len(groups), "groups": out, "note": "Keyword-based triage, not proof of root cause"}, nil
+}
+func auditXML(b []byte, p string) []Finding {
+	var issues []Finding
+	d := xml.NewDecoder(strings.NewReader(string(b)))
+	root := ""
+	depth := 0
+	names := map[string]bool{}
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			issues = append(issues, Finding{File: p, Kind: "xml", Message: err.Error()})
+			return issues
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth == 1 {
+				if root != "" {
+					issues = append(issues, Finding{File: p, Kind: "xml", Message: "Multiple root elements"})
+				}
+				root = t.Name.Local
+			}
+			if depth == 2 && t.Name.Local == "type" && root == "types" {
+				name := ""
+				for _, a := range t.Attr {
+					if a.Name.Local == "name" {
+						name = a.Value
+					}
+				}
+				if name == "" {
+					issues = append(issues, Finding{File: p, Kind: "types", Message: "type without name"})
+				} else if names[strings.ToLower(name)] {
+					issues = append(issues, Finding{File: p, Kind: "types", Message: "Duplicate type name: " + name})
+				}
+				names[strings.ToLower(name)] = true
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+	if root == "" {
+		issues = append(issues, Finding{File: p, Kind: "xml", Message: "No root element"})
+	}
+	if strings.HasPrefix(strings.ToLower(filepath.Base(p)), "types") && root != "types" {
+		issues = append(issues, Finding{File: p, Kind: "types", Message: "Expected <types> root; verify file purpose"})
+	}
+	return issues
+}
+func (e *Engine) audit(p string, n int) (obj, error) {
+	a, err := e.safe(p)
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Stat(a)
+	if err != nil || !st.IsDir() {
+		return nil, errors.New("audit path must be a directory")
+	}
+	issues := []Finding{}
+	total, files, skips := 0, 0, 0
+	counts := map[string]int{}
+	add := func(xs ...Finding) {
+		for _, x := range xs {
+			total++
+			counts[x.Kind]++
+			if len(issues) < limit(n) {
+				issues = append(issues, x)
+			}
+		}
+	}
+	var pbos, keys, sigs []string
+	err = filepath.WalkDir(a, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			skips++
+			return nil
+		}
+		if d.IsDir() {
+			if p != a {
+				if _, er := e.safe(p); er != nil {
+					skips++
+					return filepath.SkipDir
+				}
+			}
+			if p != a && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		name := strings.ToLower(d.Name())
+		if ext == ".pbo" {
+			pbos = append(pbos, p)
+			return nil
+		}
+		if ext == ".bikey" {
+			keys = append(keys, p)
+			return nil
+		}
+		if ext == ".bisign" {
+			sigs = append(sigs, p)
+			return nil
+		}
+		if ext != ".c" && name != "config.cpp" && name != "model.cfg" && ext != ".xml" {
+			return nil
+		}
+		if files >= maxFiles {
+			return errors.New("audit file limit reached")
+		}
+		safe, er := e.safe(p)
+		if er != nil {
+			skips++
+			return nil
+		}
+		b, er := readBound(safe, maxFile)
+		if er != nil || !utf8.Valid(b) {
+			skips++
+			return nil
+		}
+		files++
+		if ext == ".xml" {
+			add(auditXML(b, safe)...)
+		} else {
+			t, xs := lex(string(b))
+			xs = append(xs, delimiters(t)...)
+			for i := range xs {
+				xs[i].File = safe
+			}
+			add(xs...)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pbos {
+		found := false
+		prefix := strings.ToLower(filepath.Base(p)) + "."
+		for _, s := range sigs {
+			if strings.EqualFold(filepath.Dir(p), filepath.Dir(s)) && strings.HasPrefix(strings.ToLower(filepath.Base(s)), prefix) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			add(Finding{File: p, Kind: "packaging", Message: "No adjacent <pbo>.<key>.bisign found"})
+		}
+	}
+	if len(pbos) > 0 && len(keys) == 0 {
+		add(Finding{File: a, Kind: "packaging", Message: "PBOs found but no .bikey in audit directory"})
+	}
+	return obj{"path": a, "files_checked": files, "files_skipped": skips, "findings": issues, "total_findings": total, "counts": counts, "pbo_count": len(pbos), "bisign_count": len(sigs), "bikey_count": len(keys), "truncated": total > len(issues), "note": "Heuristic checks only: no Enforce compilation, macro preprocessing, P3D parsing or cryptographic verification; conditional macros may cause false positives"}, nil
+}
+func (e *Engine) stats() obj { e.mu.Lock(); defer e.mu.Unlock(); return e.statsLocked(false, 0) }
+
+type Args struct {
+	Query string `json:"query"`
+	Class string `json:"class"`
+	Path  string `json:"path"`
+	Limit int    `json:"limit"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Exact bool   `json:"exact"`
+	Force bool   `json:"force"`
+	Jobs  []Job  `json:"jobs"`
+}
+type Job struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func (e *Engine) call(name string, a Args) (any, error) {
+	switch name {
+	case "refresh_index":
+		return e.refresh(a.Force), nil
+	case "index_stats":
+		return e.stats(), nil
+	case "find_class":
+		return e.find(a.Query, a.Limit, false, "", a.Exact)
+	case "find_method":
+		return e.find(a.Query, a.Limit, true, a.Class, a.Exact)
+	case "describe_class":
+		return e.describe(a.Class, a.Limit)
+	case "inheritance":
+		return e.inheritance(a.Class, a.Limit)
+	case "read_source":
+		return e.source(a.Path, a.From, a.To)
+	case "audit_mod":
+		return e.audit(a.Path, a.Limit)
+	case "analyze_logs":
+		return e.logs(a.Path, a.Limit)
+	case "batch":
+		if len(a.Jobs) == 0 || len(a.Jobs) > 16 {
+			return nil, errors.New("batch requires 1–16 jobs")
+		}
+		out := make([]obj, len(a.Jobs))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 4)
+		for i, j := range a.Jobs {
+			wg.Add(1)
+			go func(i int, j Job) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if j.Name == "batch" || j.Name == "refresh_index" {
+					out[i] = obj{"error": "nested batch and refresh not allowed"}
+					return
+				}
+				var v Args
+				if len(j.Arguments) > 0 {
+					if err := json.Unmarshal(j.Arguments, &v); err != nil {
+						out[i] = obj{"error": err.Error()}
+						return
+					}
+				}
+				r, err := e.call(j.Name, v)
+				if err != nil {
+					out[i] = obj{"name": j.Name, "error": err.Error()}
+				} else {
+					out[i] = obj{"name": j.Name, "result": r}
+				}
+			}(i, j)
+		}
+		wg.Wait()
+		return obj{"results": out}, nil
+	}
+	return nil, fmt.Errorf("unknown tool %q", name)
+}
+func schema(props obj, required ...string) obj {
+	if required == nil {
+		required = []string{}
+	}
+	return obj{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+}
+func tool(name, desc string, s obj) obj {
+	return obj{"name": name, "description": desc, "inputSchema": s, "annotations": obj{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
+}
+func toolsList() []obj {
+	str := obj{"type": "string"}
+	num := obj{"type": "integer", "minimum": 1, "maximum": 100}
+	boolean := obj{"type": "boolean"}
+	return []obj{tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}
+}
+func compactResult(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	if len(b) <= 32000 {
+		return string(b), nil
+	}
+	return "", fmt.Errorf("result exceeds 32000 bytes (%d); retry with smaller limits or fewer batch jobs", len(b))
+}
+func (e *Engine) mcp() {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 65536), 4<<20)
+	enc := json.NewEncoder(os.Stdout)
+	for scanner.Scan() {
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			enc.Encode(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}})
+			continue
+		}
+		if len(req.ID) == 0 {
+			continue
+		}
+		resp := obj{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			var p struct {
+				Protocol string `json:"protocolVersion"`
+			}
+			json.Unmarshal(req.Params, &p)
+			protocol := p.Protocol
+			switch protocol {
+			case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+			default:
+				protocol = "2025-11-25"
+			}
+			resp["result"] = obj{"protocolVersion": protocol, "capabilities": obj{"tools": obj{}}, "serverInfo": obj{"name": "ddm-devtools", "version": version}, "instructions": "Read-only DayZ source index. Verify heuristic results against source and actual game tools. Use batch for independent lookups."}
+		case "server/discover":
+			resp["result"] = obj{"serverInfo": obj{"name": "ddm-devtools", "version": version}, "capabilities": obj{"tools": obj{}}, "instructions": "Read-only DayZ source index."}
+		case "ping":
+			resp["result"] = obj{}
+		case "tools/list":
+			resp["result"] = obj{"tools": toolsList()}
+		case "resources/list":
+			resp["result"] = obj{"resources": []any{}}
+		case "resources/templates/list":
+			resp["result"] = obj{"resourceTemplates": []any{}}
+		case "prompts/list":
+			resp["result"] = obj{"prompts": []any{}}
+		case "tools/call":
+			var p Job
+			err := json.Unmarshal(req.Params, &p)
+			var a Args
+			if err == nil && len(p.Arguments) > 0 {
+				err = json.Unmarshal(p.Arguments, &a)
+			}
+			var v any
+			if err == nil {
+				v, err = e.call(p.Name, a)
+			}
+			s := ""
+			if err != nil {
+				s = err.Error()
+			} else {
+				s, err = compactResult(v)
+				if err != nil {
+					s = err.Error()
+				}
+			}
+			resp["result"] = obj{"content": []obj{{"type": "text", "text": s}}, "isError": err != nil}
+		default:
+			resp["error"] = obj{"code": -32601, "message": "Method not found"}
+		}
+		if err := enc.Encode(resp); err != nil {
+			return
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
+type rootsFlag []string
+
+func (r *rootsFlag) String() string     { return strings.Join(*r, ";") }
+func (r *rootsFlag) Set(v string) error { *r = append(*r, v); return nil }
+func printJSON(v any)                   { enc := json.NewEncoder(os.Stdout); enc.SetIndent("", "  "); enc.Encode(v) }
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|mcp|index|find-class|find-method|describe|inheritance|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
+		return
+	}
+	cmd := os.Args[1]
+	if cmd == "--version" || cmd == "version" {
+		fmt.Println(version)
+		return
+	}
+	flags := flag.NewFlagSet(cmd, flag.ExitOnError)
+	var roots rootsFlag
+	flags.Var(&roots, "root", "Allowed source directory (repeatable)")
+	q := flags.String("query", "", "Search query or class name")
+	p := flags.String("path", ".", "File or directory")
+	cl := flags.String("class", "", "Class filter")
+	n := flags.Int("limit", 20, "Maximum results (1-100)")
+	from := flags.Int("from", 1, "First line")
+	to := flags.Int("to", 0, "Last line")
+	exact := flags.Bool("exact", false, "Exact match")
+	flags.Parse(os.Args[2:])
+	if len(roots) == 0 && cmd != "mcp" {
+		roots = append(roots, ".")
+	}
+	e, err := newEngine(roots)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if cmd == "mcp" {
+		e.mcp()
+		return
+	}
+	if cmd == "doctor" {
+		cold := e.refresh(false)
+		e.mu.Lock()
+		sample := ""
+		for k := range e.byName {
+			sample = k
+			break
+		}
+		e.mu.Unlock()
+		start := time.Now()
+		if sample != "" {
+			for i := 0; i < 100; i++ {
+				e.find(sample, 5, false, "", true)
+			}
+		}
+		printJSON(obj{"version": version, "os": runtime.GOOS, "cpu_threads": runtime.NumCPU(), "cold_index": cold, "warm_100_lookups_ms": float64(time.Since(start).Microseconds()) / 1000, "lookup_count": e.stats()["lookups"], "note": "Warm test runs inside this process; no comparison to actual AI agent runtime"})
+		return
+	}
+	names := map[string]string{"index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
+	name, ok := names[cmd]
+	if !ok {
+		fmt.Fprintln(os.Stderr, "unknown command", cmd)
+		os.Exit(1)
+	}
+	if *cl == "" && (cmd == "describe" || cmd == "inheritance") {
+		*cl = *q
+	}
+	v, err := e.call(name, Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	printJSON(v)
+}
