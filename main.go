@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 const maxFile = 8 << 20
 const maxLog = 32 << 20
 const maxFiles = 100000
@@ -57,6 +57,8 @@ type Entry struct {
 	Mod     time.Time
 	Classes []Class
 	Issues  []Finding
+	Refs []CallRef
+	RefsTruncated bool
 }
 type Engine struct {
 	mu                   sync.Mutex
@@ -64,6 +66,7 @@ type Engine struct {
 	entries              map[string]Entry
 	byName               map[string][]Class
 	methods              map[string][]Class
+	refs map[string][]CallRef
 	last                 time.Time
 	hits, reads, lookups int
 	skipped              int
@@ -435,7 +438,8 @@ func (e *Engine) refresh(force bool) obj {
 				return nil
 			}
 			cls, issues := parseScript(string(b), a, root)
-			next[a] = Entry{st.Size(), st.ModTime(), cls, issues}
+			refs, truncated := indexCalls(string(b), a, cls)
+			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
 			e.reads++
 			return nil
 		})
@@ -449,12 +453,14 @@ func (e *Engine) refresh(force bool) obj {
 	}
 	e.byName = map[string][]Class{}
 	e.methods = map[string][]Class{}
+	e.refs = map[string][]CallRef{}
 	paths := make([]string, 0, len(next))
 	for p := range next {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
+		for _, ref := range next[p].Refs { k := strings.ToLower(ref.Symbol); e.refs[k] = append(e.refs[k], ref) }
 		for _, c := range next[p].Classes {
 			key := strings.ToLower(c.Name)
 			e.byName[key] = append(e.byName[key], c)
@@ -468,14 +474,15 @@ func (e *Engine) refresh(force bool) obj {
 	return e.statsLocked(true, time.Since(start))
 }
 func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
-	n, m := 0, 0
+	n, m, refs, truncated := 0, 0, 0, 0
+	for _, rs := range e.refs { refs += len(rs) }; for _, entry := range e.entries { if entry.RefsTruncated { truncated++ } }
 	for _, cs := range e.byName {
 		n += len(cs)
 		for _, c := range cs {
 			m += len(c.Methods)
 		}
 	}
-	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
 func limit(n int) int {
 	if n <= 0 {
@@ -884,6 +891,8 @@ type Args struct {
 	Exact bool   `json:"exact"`
 	Force bool   `json:"force"`
 	Jobs  []Job  `json:"jobs"`
+	Argc *int `json:"argc"`
+	ArgumentTypes []string `json:"argument_types"`
 }
 type Job struct {
 	Name      string          `json:"name"`
@@ -896,6 +905,12 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 		defer func() { recordMetric(name, start, result, err) }()
 	}
 	switch name {
+	case "find_references":
+		return e.findReferences(a.Query,a.Limit,a.Path)
+	case "check_call":
+		return e.checkCall(a.Class,a.Query,a.Argc,a.ArgumentTypes,a.Limit)
+	case "validate_enforce":
+		return e.validateEnforce(a.Path,a.Limit)
 	case "dependencies":
 		return e.dependencies(a.Class, a.Limit)
 	case "check_method":
@@ -968,7 +983,7 @@ func toolsList() []obj {
 	str := obj{"type": "string"}
 	num := obj{"type": "integer", "minimum": 1, "maximum": 100}
 	boolean := obj{"type": "boolean"}
-	return []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}
+	return append(semanticTools(), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
 }
 func compactResult(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -1033,7 +1048,7 @@ func (e *Engine) mcp() {
 			}
 			var v any
 			if err == nil {
-				v, err = e.call(p.Name, a)
+				v, err = e.dispatch(p.Name, a)
 			}
 			s := ""
 			if err != nil {
@@ -1064,7 +1079,7 @@ func (r *rootsFlag) Set(v string) error { *r = append(*r, v); return nil }
 func printJSON(v any)                   { enc := json.NewEncoder(os.Stdout); enc.SetIndent("", "  "); enc.Encode(v) }
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|mcp|index|find-class|find-method|describe|inheritance|dependencies|check-method|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
+		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|daemon|mcp|index|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
 		return
 	}
 	cmd := os.Args[1]
@@ -1082,6 +1097,8 @@ func main() {
 	from := flags.Int("from", 1, "First line")
 	to := flags.Int("to", 0, "Last line")
 	exact := flags.Bool("exact", false, "Exact match")
+	argc := flags.Int("argc",-1,"Optional argument count for check-call")
+	argTypes := flags.String("argument-types","","Optional comma-separated argument types (simple types only; MCP supports arrays)")
 	auto := flags.Bool("auto-vanilla", false, "Add discovered vanilla source directories")
 	noCache := flags.Bool("no-cache", false, "Disable persistent cache and metrics")
 	flags.Parse(os.Args[2:])
@@ -1096,10 +1113,10 @@ func main() {
 		}
 		return
 	}
-	if len(roots) == 0 && cmd != "mcp" {
+	if len(roots) == 0 && cmd != "mcp" && cmd != "daemon" {
 		roots = append(roots, projectRoot("."))
 	}
-	if cmd == "mcp" && len(roots) == 0 {
+	if (cmd == "mcp" || cmd == "daemon") && len(roots) == 0 {
 		fmt.Fprintln(os.Stderr, "MCP requires explicit --root")
 		os.Exit(1)
 	}
@@ -1113,6 +1130,7 @@ func main() {
 	}
 	e.persist = !*noCache
 	e.loadCache()
+	if cmd == "daemon" { if err := e.serveDaemon(); err != nil { fmt.Fprintln(os.Stderr,err); os.Exit(1) }; return }
 	if cmd == "mcp" {
 		e.mcp()
 		return
@@ -1135,7 +1153,7 @@ func main() {
 		printJSON(obj{"version": version, "os": runtime.GOOS, "cpu_threads": runtime.NumCPU(), "initial_index": cold, "cold_index": cold, "warm_100_lookups_ms": float64(time.Since(start).Microseconds()) / 1000, "lookup_count": e.stats()["lookups"], "note": "Initial index may reuse disk cache. Warm lookup uses RAM; no comparison to actual AI agent runtime"})
 		return
 	}
-	names := map[string]string{"dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
+	names := map[string]string{"find-references":"find_references","check-call":"check_call","validate-enforce":"validate_enforce","dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
 	name, ok := names[cmd]
 	if !ok {
 		fmt.Fprintln(os.Stderr, "unknown command", cmd)
@@ -1144,7 +1162,9 @@ func main() {
 	if *cl == "" && (cmd == "describe" || cmd == "inheritance") {
 		*cl = *q
 	}
-	v, err := e.call(name, Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact})
+	a := Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact}
+	if *argc >= 0 { a.Argc = argc }; if *argTypes != "" { a.ArgumentTypes = strings.Split(*argTypes,",") }
+	v, err := e.dispatch(name, a)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

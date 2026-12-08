@@ -1,6 +1,6 @@
-# DDM DevTools 0.2.0
+# DDM DevTools 0.3.0
 
-Standalone Windows x64 CLI + read-only stdio MCP server for local DayZ source inspection. Implemented in Go 1.23 using the standard library only. No daemon installation, no network requests from the EXE, no third-party dependencies, no command execution, no modifying mod files. The PowerShell 7 installer copies the executable, installs the skill, optionally registers Codex and OpenCode, and can explicitly clone the official public vanilla script repository.
+Standalone Windows x64 CLI + read-only stdio MCP server for local DayZ source inspection. Implemented in Go 1.23 using the standard library only. Optional authenticated local shared daemon, no external network requests from the EXE, no third-party dependencies, no command execution, no modifying mod files. The PowerShell 7 installer copies the executable, installs the skill, optionally registers Codex and OpenCode, and can explicitly clone the official public vanilla script repository.
 
 ## Start on Windows
 
@@ -40,7 +40,7 @@ The installer can register OpenCode using `-RegisterOpenCode` and backs up exist
 
 Optional skill: copy `SKILL.md` into `%USERPROFILE%\.agents\skills\ddm-devtools\SKILL.md` after reviewing it. Existing skills are not required to use the MCP. Instruct the agent to call `refresh_index` and `find_class` to verify connection.
 
-## Twelve MCP tools
+## Fifteen MCP tools
 
 | Tool | Purpose |
 |---|---|
@@ -56,6 +56,9 @@ Optional skill: copy `SKILL.md` into `%USERPROFILE%\.agents\skills\ddm-devtools\
 | dependencies | Direct base/child relationships and indexed base status |
 | check_method | Check a method on a class and explicit ancestors; not compiler validation |
 | batch | Up to 16 independent read-only requests, concurrency limited to 4 |
+| find_references | Indexed lexical call/declaration candidates, optional path scope |
+| check_call | Advisory parameter count and exact type spelling check |
+| validate_enforce | Advisory override signature and source delimiter checks |
 
 Example `tools/call` arguments for `batch`:
 
@@ -65,7 +68,7 @@ Example `tools/call` arguments for `batch`:
 
 ## Design and limitations
 
-- MCP process keeps an in-memory index. Automatic metadata rescan on lookup after five seconds; force refresh after edits for immediate updates. No filesystem watcher yet. Versioned disk snapshots are shared between processes with the same ordered root set; metadata is checked before reuse. CLI starts a fresh process each time. `doctor` measures initial indexing (possibly disk-cached) and 100 warm exact lookups. `--no-cache` disables persistence and metrics.
+- MCP process keeps an in-memory index. Automatic metadata rescan on lookup after five seconds; force refresh after edits for immediate updates. The optional daemon uses ReadDirectoryChangesW on Windows (debounced metadata rescan; unchanged files are not reparsed), with periodic polling fallback. Versioned disk snapshots are shared between processes with the same ordered root set; metadata is checked before reuse. CLI starts a fresh process each time. `doctor` measures initial indexing (possibly disk-cached) and 100 warm exact lookups. `--no-cache` disables persistence and metrics.
 - Parser is heuristic (comments, strings, delimiters, class declarations and ordinary method signatures), not a full Enforce parser. Global functions, unusual syntax, macros, conditional compilation, load order, type checking and API compatibility are not fully handled. Read actual sources to verify. File errors/skips can result in incomplete index. Non-UTF-8 and oversized files skipped.
 - Audit is not a compiler or XML schema validator; signature checks are filename/presence only. No P3D/PAA parsing, actual PBO compilation, deployment, cryptographic signing or runtime QA yet. Local read-only loopback dashboard (`ui`) aggregates observed tool call duration and response bytes, not token savings. No claimed token savings or end-to-end speedup.
 - Output bounded to 32,000 JSON bytes in MCP; lower limits or fewer batch jobs if too large. Reads limited to configured roots via canonical path checks, with no arbitrary shell command tool. This is not an OS security sandbox; avoid untrusted concurrent directory changes.
@@ -97,4 +100,33 @@ $exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
 & $exe ui
 ```
 
-Discovery checks common Steam folders, libraryfolders.vdf, extracted script paths and DAYZ_VANILLA_SCRIPTS. The installer can fetch https://github.com/BohemiaInteractive/DayZ-Script-Diff into the local application data folder when requested; the current public snapshot may differ from the installed DayZ build. It is not redistributed with this project. To update it manually, use `git -C "$env:LOCALAPPDATA\ddm-devtools\vanilla" pull --ff-only`. MCP roots remain explicit and must be updated when switching projects; multiple roots are supported. Shared snapshots are not a shared live daemon. The dashboard reads bounded local per-process metric files; it cannot infer token savings or actual agent speedup. `DDM_NO_METRICS=1` disables metrics; cache snapshots retain source paths and signatures locally. Delete the cache/metrics folders to clear them. No automatic PBO extraction or full Enforce semantic analysis.
+Discovery checks common Steam folders, libraryfolders.vdf, extracted script paths and DAYZ_VANILLA_SCRIPTS. The installer can fetch https://github.com/BohemiaInteractive/DayZ-Script-Diff into the local application data folder when requested; the current public snapshot may differ from the installed DayZ build. It is not redistributed with this project. To update it manually, use `git -C "$env:LOCALAPPDATA\ddm-devtools\vanilla" pull --ff-only`. MCP roots remain explicit and must be updated when switching projects; multiple roots are supported. Shared snapshots remain available; v0.3.0 adds an optional shared daemon for identical ordered root sets. The dashboard reads bounded local per-process metric files; it cannot infer token savings or actual agent speedup. `DDM_NO_METRICS=1` disables metrics; cache snapshots retain source paths and signatures locally. Delete the cache/metrics folders to clear them. No automatic PBO extraction or full Enforce semantic analysis.
+
+
+## New in v0.3.0
+
+Build directly from Git after closing all agents and the previous daemon (if running):
+
+```powershell
+git pull --ff-only
+.\build.ps1 -Install -Roots @('D:\git\ddm-market') -FetchVanilla -RegisterCodex -RegisterOpenCode
+```
+
+Requires Go 1.23+ and PowerShell 7. If Go is missing, install it with winget install --id GoLang.Go -e, reopen PowerShell, and retry. The build script tests and vets the source before building the EXE and generating the checksum. The existing installer backs up agent configuration.
+
+Start the shared process in a separate terminal (same ordered roots and auto-vanilla options as the MCP clients):
+
+```powershell
+$exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
+& $exe daemon --root D:\git\ddm-market --auto-vanilla
+```
+
+MCP and supported CLI calls automatically use that daemon if its version and exact root configuration match. Stop it with Ctrl+C. With no matching daemon they use a local engine. Each distinct ordered root set has its own daemon endpoint; no agent can add roots through the daemon. Keep the endpoint token file private. This is not an OS security boundary. Native Windows notifications trigger debounced metadata rescans; there is a periodic fallback for dropped notifications and non-Windows builds. The tool does not automatically trust an arbitrary agent workspace.
+
+```powershell
+& $exe find-references --root D:\git\ddm-market --auto-vanilla --query EEInit
+& $exe check-call --root D:\git\ddm-market --auto-vanilla --class ItemBase --query SetHealth --argc 1
+& $exe validate-enforce --root D:\git\ddm-market --auto-vanilla --path D:\git\ddm-market
+```
+
+The reference index is lexical (up to 20,000 call/declaration candidates per file, truncation reported). It does not resolve receivers or global function declarations. Signature checks support ordinary parameters, defaults and generic types; exact spelling is not assignability. Override diagnostics are advisory, particularly with modded class chains, conditional compilation and native API. No claim of a full AST, compiler, automatic project switch, real token savings or end-to-end speedup.

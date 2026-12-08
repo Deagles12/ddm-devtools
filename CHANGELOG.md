@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Optional authenticated loopback shared index daemon per exact ordered root configuration, with local fallback.
+- Windows native directory notifications, debounced metadata refresh and polling fallback.
+- Persistent lexical call-reference index with per-file bounds, path filtering and truncation reporting.
+- Advisory call arity, exact parameter spelling and override checks; not a compiler.
+- New MCP/CLI commands, tests, skill and source build/install script.
+
 ## v0.2.0
 
 - Discover common Steam library locations, DayZ Tools and extracted vanilla scripts; optional official source clone in installer.

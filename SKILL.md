@@ -12,3 +12,9 @@ description: Use the DDM DevTools MCP to inspect local DayZ Enforce Script class
 - Respect all configured roots and sandbox restrictions. Do not use MCP to bypass permissions.
 - Use `dependencies` for explicit class relationships, and `check_method` for indexed methods on a class and its ancestors. Missing results are not proof of an invalid API.
 - Use `index_stats` to identify indexed roots and cache state. If vanilla is absent, ask the user to configure the official script snapshot; never expand access beyond configured roots.
+
+- Use find_references for lexical call/declaration candidates; inspect source before assuming a resolved call.
+- Use check_call with argc and optional argument_types for advisory indexed signature checks. Exact type spelling is not assignability.
+- Use validate_enforce on the active mod directory after edits; findings are not compiler errors. Missing native APIs and modded load order require actual DayZ validation.
+- Batch small queries and prefer exact names; do not request whole vanilla files unless needed. Do not expand configured roots automatically.
+- When a shared daemon is running with matching roots, calls reuse its live index; otherwise the MCP uses a local index. Restart the daemon after upgrading the binary.
