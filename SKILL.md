@@ -10,3 +10,5 @@ description: Use the DDM DevTools MCP to inspect local DayZ Enforce Script class
 - The source index is heuristic and does not resolve preprocessor branches or mod load order. Never invent API signatures or claim compilation/runtime success without actual tests.
 - Prefer fastsh for generic shell and filesystem operations, existing DayZ MCP for capabilities not supported here, and official DayZ Tools for actual build, signing and runtime validation.
 - Respect all configured roots and sandbox restrictions. Do not use MCP to bypass permissions.
+- Use `dependencies` for explicit class relationships, and `check_method` for indexed methods on a class and its ancestors. Missing results are not proof of an invalid API.
+- Use `index_stats` to identify indexed roots and cache state. If vanilla is absent, ask the user to configure the official script snapshot; never expand access beyond configured roots.
