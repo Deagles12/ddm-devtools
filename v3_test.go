@@ -63,3 +63,17 @@ func TestV3WatcherInvalidates(t *testing.T){
  for time.Now().Before(deadline){if e.stats()["classes"]==4{return};time.Sleep(30*time.Millisecond)}
  t.Fatal("watch invalidation did not refresh")
 }
+
+func TestEnforceExtendsInheritance(t *testing.T) {
+ r := t.TempDir()
+ p := filepath.Join(r, "4_World", "extends.c")
+ put(t,p,"class ActionBase { void CreateConditionComponents() {} }\nclass ActionInteractBase extends ActionBase {}\nclass DDMActionTrade extends ActionInteractBase { override void CreateConditionComponents() {} }\nclass Bad extends ActionInteractBase { override void CreateConditionComponents(int count) {} }")
+ e,err:=newEngine([]string{r});if err!=nil{t.Fatal(err)}
+ v,err:=e.validateEnforce(r,20)
+ if err!=nil||v["total_findings"]!=1{t.Fatal(v,err)}
+ findings:=v["findings"].([]Finding)
+ if findings[0].Kind!="override_signature_unconfirmed"||!strings.Contains(findings[0].Message,"Bad.CreateConditionComponents"){t.Fatal(findings)}
+ argc:=0
+ v,err=e.checkCall("ActionInteractBase","CreateConditionComponents",&argc,nil,20)
+ if err!=nil||v["arity_matches"]!=1{t.Fatal(v,err)}
+}

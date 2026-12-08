@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 const maxFile = 8 << 20
 const maxLog = 32 << 20
 const maxFiles = 100000
@@ -329,7 +329,7 @@ func parseScript(s, path, root string) ([]Class, []Finding) {
 		}
 		c := Class{Name: t[i+1].S, File: path, Root: root, Line: t[i].Line, Module: module(path), Modded: i > 0 && t[i-1].S == "modded"}
 		j := i + 2
-		if j+1 < len(t) && t[j].S == ":" {
+		if j+1 < len(t) && (t[j].S == ":" || t[j].S == "extends") {
 			c.Base = t[j+1].S
 			j += 2
 		}

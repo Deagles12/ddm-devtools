@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Recognize Enforce Script `extends` inheritance as well as colon syntax. Invalidate previous cache via version bump.
+- Regression coverage for multi-level inherited methods and override diagnostics using `extends`.
+
 ## 0.3.0
 
 - Optional authenticated loopback shared index daemon per exact ordered root configuration, with local fallback.

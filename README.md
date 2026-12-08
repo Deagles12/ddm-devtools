@@ -1,4 +1,4 @@
-# DDM DevTools 0.3.0
+# DDM DevTools 0.3.1
 
 Standalone Windows x64 CLI + read-only stdio MCP server for local DayZ source inspection. Implemented in Go 1.23 using the standard library only. Optional authenticated local shared daemon, no external network requests from the EXE, no third-party dependencies, no command execution, no modifying mod files. The PowerShell 7 installer copies the executable, installs the skill, optionally registers Codex and OpenCode, and can explicitly clone the official public vanilla script repository.
 
