@@ -1,132 +1,384 @@
-# DDM DevTools 0.3.1
+<h1 align="center">DDM DevTools</h1>
 
-Standalone Windows x64 CLI + read-only stdio MCP server for local DayZ source inspection. Implemented in Go 1.23 using the standard library only. Optional authenticated local shared daemon, no external network requests from the EXE, no third-party dependencies, no command execution, no modifying mod files. The PowerShell 7 installer copies the executable, installs the skill, optionally registers Codex and OpenCode, and can explicitly clone the official public vanilla script repository.
+<p align="center">
+  <strong>Local DayZ development toolkit for AI coding agents and mod developers.</strong>
+</p>
 
-## Start on Windows
+<p align="center">
+  <img alt="Go 1.23+" src="https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563EB?style=flat-square">
+  <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio-475569?style=flat-square">
+  <img alt="Read-only project access" src="https://img.shields.io/badge/Project%20access-read--only-15803D?style=flat-square">
+</p>
 
-Extract ZIP first. From the extracted folder:
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#agent-integration">Agent Integration</a> ·
+  <a href="#mcp-tool-reference">MCP Tools</a> ·
+  <a href="#cli-reference">CLI</a> ·
+  <a href="#limitations">Limitations</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
+DDM DevTools is a standalone CLI and Model Context Protocol (MCP) server built for working with DayZ Enforce Script. It indexes local mod and vanilla source trees so developers and AI agents can retrieve class declarations, method signatures, inheritance and source locations without manually searching the entire codebase.
+
+The same toolkit provides advisory source validation, Central Economy XML checks, package inspection and log analysis. It runs locally, uses only the Go standard library and does not require a cloud service or API key.
+
+## Capabilities
+
+| Area | What you can do |
+| :--- | :--- |
+| **API research** | Find classes and methods, inspect declarations, follow explicit inheritance and read numbered source lines. |
+| **Code navigation** | Locate lexical call and declaration candidates, inspect base/child relationships and check inherited methods. |
+| **Script validation** | Check delimiters, argument counts, exact type spelling and candidate override signatures before compilation. |
+| **Mod auditing** | Inspect XML, missing or duplicate type names within a types file, and PBO signature/key file presence. |
+| **Log analysis** | Group repeated errors and warnings with occurrence counts and line numbers. |
+| **Index reuse** | Reuse unchanged files through a persistent cache and optionally share a live index between clients. |
+| **Local diagnostics** | Inspect discovered DayZ paths, index statistics, measured tool durations and response sizes. |
+
+## Quick start
+
+### 1. Requirements
+
+- Windows x64 (primary installation target).
+- Go 1.23 or newer and PowerShell 7.
+- Git for cloning the repository and optionally obtaining vanilla scripts.
+- A local DayZ mod source directory. Codex or OpenCode is optional.
+
+### 2. Build and install
+
+Clone the repository using an account with access:
 
 ```powershell
-.\ddm-devtools.exe doctor --root D:\git\ddm-market
-.\ddm-devtools.exe find-class --root D:\git\ddm-market --query ItemBase
-.\ddm-devtools.exe audit --root D:\git\ddm-market --path .
+git clone https://github.com/Deagles12/ddm-devtools.git
+cd ddm-devtools
+
+$root = 'D:\git\my-dayz-mod' # Replace with your actual mod directory
+
+.\build.ps1 -Install -Roots @($root)
 ```
 
-For vanilla API lookups, supply your **actual** extracted vanilla source directory (or local DayZ-Script-Diff checkout) alongside your mod. The tool does not download game assets and does not unpack PBOs. Do not index the entire C: or D: drive.
+The build script runs `go test ./...` and `go vet ./...`, builds a Windows x64 executable with CGO disabled and generates a SHA-256 manifest. The installer verifies that manifest, backs up an existing executable and installs the bundled agent skill.
 
-```powershell
-.\ddm-devtools.exe doctor --root D:\git\ddm-market --root 'P:\DZ\scripts'
+Installed executable:
+
+```text
+%LOCALAPPDATA%\ddm-devtools\ddm-devtools.exe
 ```
 
-`P:\DZ\scripts` is an illustrative path; verify it exists and contains the source you want before running. Indexing only your mod cannot resolve vanilla classes not present there.
+> Close running agents and stop any shared daemon before upgrading. Review scripts before execution; if PowerShell blocks them, use an appropriately scoped execution policy rather than weakening system-wide settings.
 
-## Install for Codex
-
-```powershell
-.\install.ps1 -Roots @('D:\git\ddm-market') -RegisterCodex
-codex mcp list
-```
-
-Add the real vanilla source path to `-Roots` if available. If PowerShell blocks the script, inspect it and either execute the commands manually or choose a process-scoped execution policy after review. Do not disable system security globally. The script verifies SHA-256 against the included manifest, backs up an existing executable, copies the binary to `$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe` and runs `codex mcp add` only when explicitly requested. The installer backs up agent configs before changes; restart agents before testing. Close clients first to release the EXE. Restart your agent.
-
-Manual Codex registration:
+### 3. Verify the installation
 
 ```powershell
 $exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
-codex mcp add ddm-devtools -- $exe mcp --root D:\git\ddm-market
+
+& $exe --version
+& $exe discover
+& $exe doctor --root $root --auto-vanilla
 ```
 
-The installer can register OpenCode using `-RegisterOpenCode` and backs up existing configuration (JSONC comments may be lost on serialization). It also prints an OpenCode configuration snippet. Merge its `ddm-devtools` entry into the existing top-level `mcp` object (do not overwrite other servers). The client should launch `ddm-devtools.exe mcp --root <path>` via stdio. Repeat `--root` for additional allowed directories. MCP refuses to start without an explicit root. `--auto-vanilla` adds validated discovered source directories. CLI without roots searches upward for the nearest Git or mod root.
+`doctor` reports index timing, cache statistics and up to 100 warm exact lookups. It is a local diagnostic, not an end-to-end agent benchmark.
 
-Optional skill: copy `SKILL.md` into `%USERPROFILE%\.agents\skills\ddm-devtools\SKILL.md` after reviewing it. Existing skills are not required to use the MCP. Instruct the agent to call `refresh_index` and `find_class` to verify connection.
+### 4. Include vanilla DayZ scripts
 
-## Fifteen MCP tools
+Indexing your mod alone cannot resolve vanilla classes that are absent from its source tree. Choose one of the following:
 
-| Tool | Purpose |
-|---|---|
-| refresh_index | Scan .c files; reuse unchanged files based on size and mtime; force=true reparses |
-| index_stats | Counts, cache hits, skipped files, last refresh |
-| find_class | Case-insensitive name search with exact option and file/line |
-| find_method | Search methods, optional class filter |
-| describe_class | Method signatures and explicit class declarations |
-| inheritance | Follow explicit base class names, including unresolved names |
-| read_source | Read numbered source lines with output limit |
-| audit_mod | Delimiter, XML, duplicate types, PBO signature/key presence checks |
-| analyze_logs | Group warning/error text, count and line numbers |
-| dependencies | Direct base/child relationships and indexed base status |
-| check_method | Check a method on a class and explicit ancestors; not compiler validation |
-| batch | Up to 16 independent read-only requests, concurrency limited to 4 |
-| find_references | Indexed lexical call/declaration candidates, optional path scope |
-| check_call | Advisory parameter count and exact type spelling check |
-| validate_enforce | Advisory override signature and source delimiter checks |
+**Fetch the official public script snapshot** during installation:
 
-Example `tools/call` arguments for `batch`:
+```powershell
+.\build.ps1 -Install -Roots @($root) -FetchVanilla
+```
+
+This explicitly clones [Bohemia Interactive's DayZ-Script-Diff](https://github.com/BohemiaInteractive/DayZ-Script-Diff) into the local application data directory if it is not already present. Git and network access are required for this installer option. The snapshot may differ from the installed game version.
+
+**Use your existing extracted source** by passing an additional root:
+
+```powershell
+$vanilla = 'P:\DZ\scripts' # Example only; verify the actual path
+& $exe doctor --root $root --root $vanilla
+```
+
+Alternatively, set `DAYZ_VANILLA_SCRIPTS` to an extracted scripts directory and enable `--auto-vanilla`.
+
+The `discover` command checks common Steam libraries, DayZ Tools, extracted script locations and the local vanilla checkout. It does not unpack PBOs or download game assets.
+
+## Agent integration
+
+DDM DevTools exposes 15 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+
+### Codex and OpenCode
+
+To register both clients during installation:
+
+```powershell
+.\build.ps1 -Install -Roots @($root) -FetchVanilla -RegisterCodex -RegisterOpenCode
+```
+
+Use only the registration switches for the clients you have installed. Registration includes `--auto-vanilla` and the specified roots. Existing agent configuration files are backed up before changes; OpenCode JSONC comments may be lost when its configuration is serialized.
+
+Restart your clients after installation. For Codex, check registration with:
+
+```powershell
+codex mcp list
+```
+
+<details>
+<summary><strong>Manual Codex configuration</strong></summary>
+
+```powershell
+$exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
+codex mcp add ddm-devtools -- $exe mcp --root $root --auto-vanilla
+```
+
+</details>
+
+<details>
+<summary><strong>Manual OpenCode configuration</strong></summary>
+
+Merge this entry into the existing top-level `mcp` object in your OpenCode configuration. Replace the example paths with your actual paths; do not remove other servers.
 
 ```json
-{"jobs":[{"name":"find_class","arguments":{"query":"ItemBase","exact":true}},{"name":"find_method","arguments":{"query":"EEInit","class":"ItemBase"}}]}
+{
+  "mcp": {
+    "ddm-devtools": {
+      "type": "local",
+      "command": [
+        "C:\\Users\\YOUR_USER\\AppData\\Local\\ddm-devtools\\ddm-devtools.exe",
+        "mcp",
+        "--root",
+        "D:\\git\\my-dayz-mod",
+        "--auto-vanilla"
+      ],
+      "enabled": true
+    }
+  }
+}
 ```
 
-## Design and limitations
+The installer also prints a ready-to-merge configuration using the actual executable and root paths.
 
-- MCP process keeps an in-memory index. Automatic metadata rescan on lookup after five seconds; force refresh after edits for immediate updates. The optional daemon uses ReadDirectoryChangesW on Windows (debounced metadata rescan; unchanged files are not reparsed), with periodic polling fallback. Versioned disk snapshots are shared between processes with the same ordered root set; metadata is checked before reuse. CLI starts a fresh process each time. `doctor` measures initial indexing (possibly disk-cached) and 100 warm exact lookups. `--no-cache` disables persistence and metrics.
-- Parser is heuristic (comments, strings, delimiters, class declarations and ordinary method signatures), not a full Enforce parser. Global functions, unusual syntax, macros, conditional compilation, load order, type checking and API compatibility are not fully handled. Read actual sources to verify. File errors/skips can result in incomplete index. Non-UTF-8 and oversized files skipped.
-- Audit is not a compiler or XML schema validator; signature checks are filename/presence only. No P3D/PAA parsing, actual PBO compilation, deployment, cryptographic signing or runtime QA yet. Local read-only loopback dashboard (`ui`) aggregates observed tool call duration and response bytes, not token savings. No claimed token savings or end-to-end speedup.
-- Output bounded to 32,000 JSON bytes in MCP; lower limits or fewer batch jobs if too large. Reads limited to configured roots via canonical path checks, with no arbitrary shell command tool. This is not an OS security sandbox; avoid untrusted concurrent directory changes.
-- Legacy MCP initialize protocol versions 2024-11-05 through 2025-11-25 supported; basic server/discover included, full modern protocol conformance not certified. Verified JSON-RPC stdio smoke tests on Linux, Windows x64 cross-compiled but not executed on Windows here. Unsigned binary; inspect source, hash manifest only verifies package consistency, not publisher authenticity.
+</details>
 
-## Rebuild
+### Agent skill
 
-Go 1.23+:
+[SKILL.md](SKILL.md) tells coding agents when to use each MCP tool, how to verify source findings and when to rely on official DayZ Tools instead.
+
+It also includes a mandatory release preflight covering Workshop identity, fresh builds, digital signing, server files, runtime QA and publication. These are instructions for the agent, not automated build or publication features of the executable.
+
+The installer copies the skill to:
+
+```text
+%USERPROFILE%\.agents\skills\ddm-devtools\SKILL.md
+```
+
+A skill is not required for MCP access. To verify an integration, ask the agent to call `refresh_index`, `index_stats` and `find_class` against a known class in the configured sources.
+
+### Recommended workflow
+
+1. Refresh the index and confirm that both mod and vanilla sources are available.
+2. Locate the relevant class, inherited methods and exact source declarations.
+3. Inspect references and check candidate signatures before editing.
+4. After edits, refresh the index and run `validate_enforce` and `audit_mod`.
+5. Use official DayZ Tools for compilation, signing and in-game verification; analyze the resulting logs.
+
+DDM DevTools complements generic shell tools such as fastsh. It provides DayZ-specific source intelligence rather than replacing the shell, compiler or game runtime.
+
+## MCP tool reference
+
+All tools are read-only with respect to project files. Index refreshes and diagnostics may update local cache and metric files.
+
+| Tool | Key arguments | Purpose |
+| :--- | :--- | :--- |
+| `refresh_index` | `force` | Scan source files; force a full reparse if requested. |
+| `index_stats` | — | Report roots, indexed files, classes, methods, references, cache and skipped files. |
+| `find_class` | `query`, `exact`, `limit` | Search class names and return source locations. |
+| `find_method` | `query`, `class`, `exact`, `limit` | Search method declarations with an optional class filter. |
+| `describe_class` | `class`, `limit` | Inspect class declarations and method signatures. |
+| `inheritance` | `class`, `limit` | Follow explicitly declared base classes. |
+| `dependencies` | `class`, `limit` | Find explicit base and child relationships. |
+| `check_method` | `class`, `query` | Check indexed methods on a class and its explicit ancestors. |
+| `find_references` | `query`, `path`, `limit` | Find lexical call/declaration candidates, optionally within a path. |
+| `check_call` | `class`, `query`, `argc`, `argument_types`, `limit` | Check candidate parameter counts and exact type spelling. |
+| `read_source` | `path`, `from`, `to` | Read bounded, numbered UTF-8 source lines. |
+| `validate_enforce` | `path`, `limit` | Check source delimiters and candidate override signatures. |
+| `audit_mod` | `path`, `limit` | Inspect source delimiters, XML and package file presence. |
+| `analyze_logs` | `path`, `limit` | Group repeated warning/error lines. |
+| `batch` | `jobs` | Run up to 16 independent requests, with concurrency capped at four. |
+
+### Example: batch related lookups
+
+The following is the `arguments` payload for an MCP `tools/call` request targeting `batch`:
+
+```json
+{
+  "jobs": [
+    {
+      "name": "find_class",
+      "arguments": { "query": "ItemBase", "exact": true, "limit": 5 }
+    },
+    {
+      "name": "check_method",
+      "arguments": { "class": "ItemBase", "query": "EEInit" }
+    }
+  ]
+}
+```
+
+Use narrow queries, small result limits and source line ranges. The serialized MCP tool result is capped at 32,000 bytes; reduce the limit or number of jobs if the server reports an oversized result. Source reads return at most 200 lines and have an additional output-size limit.
+
+## CLI reference
+
+The CLI returns structured JSON for inspection commands. Each invocation starts a new process; supported commands can reuse a matching shared daemon.
+
+```powershell
+# Locate an exact class
+& $exe find-class --root $root --auto-vanilla --query ItemBase --exact
+
+# Inspect a class and its ancestors
+& $exe describe --root $root --auto-vanilla --class ItemBase
+& $exe inheritance --root $root --auto-vanilla --class ItemBase
+
+# Check a method and locate references
+& $exe check-method --root $root --auto-vanilla --class ItemBase --query EEInit
+& $exe find-references --root $root --auto-vanilla --query EEInit
+
+# Check a candidate call with one argument
+& $exe check-call --root $root --auto-vanilla --class ItemBase --query SetHealth --argc 1
+
+# Inspect the active mod
+& $exe validate-enforce --root $root --auto-vanilla --path .
+& $exe audit --root $root --path .
+```
+
+| Command | Function |
+| :--- | :--- |
+| `doctor`, `discover`, `--version` | Diagnostics, path discovery and version information |
+| `index` | Refresh the source index |
+| `find-class`, `find-method`, `describe` | Search and inspect declarations |
+| `inheritance`, `dependencies`, `check-method` | Inspect class relationships and inherited methods |
+| `find-references`, `check-call`, `validate-enforce` | Advisory reference and signature checks |
+| `read`, `audit`, `logs` | Read source, audit a directory or analyze a log file |
+| `mcp`, `daemon`, `ui` | Start the MCP server, shared index daemon or local dashboard |
+
+Repeat `--root` for additional source directories. Relative file paths are resolved against the first configured root. CLI inspection commands can discover the nearest Git or mod root when no root is specified; MCP and daemon modes always require at least one explicit root.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Codex / OpenCode"] -->|stdio JSON-RPC| M["MCP server"]
+    C["CLI"] --> E["Local engine"]
+    M --> E
+    M -. matching configuration .-> D["Shared daemon"]
+    C -. supported calls .-> D
+    E --> I["Source index"]
+    D --> J["Shared live index"]
+    I --> S["Local mod + vanilla scripts"]
+    J --> S
+    I <--> K["Persistent cache"]
+    J <--> K
+    E --> T["Local metrics"]
+    D --> T
+    T --> U["Loopback dashboard"]
+```
+
+### Source index and cache
+
+- Indexes UTF-8 `.c` files and recognizes ordinary class/method declarations, including Enforce Script `extends` inheritance.
+- Keeps lookup data in memory and stores versioned snapshots on disk.
+- Reuses unchanged files based on size and modification time.
+- Automatically checks index freshness on applicable lookups after five seconds. Use `refresh_index` with `force: true` for an immediate full reparse.
+- Reports skipped files and truncated reference indexes rather than treating incomplete coverage as proof of a missing API.
+
+### Optional shared daemon
+
+Use a shared daemon when several agents or CLI processes work against the same source roots.
+
+```powershell
+& $exe daemon --root $root --auto-vanilla
+```
+
+Keep this terminal open. Compatible clients automatically use the daemon when their executable version and ordered, resolved root set match. If no matching daemon is available, calls can use the local engine instead.
+
+On Windows, native directory notifications trigger debounced metadata refreshes; periodic polling provides a fallback. The daemon listens on authenticated loopback HTTP and cannot add source roots through its API. Stop it with Ctrl+C and restart it after binary upgrades.
+
+### Local dashboard
+
+```powershell
+& $exe ui
+```
+
+Open the loopback URL printed in the terminal. The dashboard refreshes every five seconds and displays recorded call counts, errors, response bytes and total measured tool time. It does not estimate LLM token savings or overall agent performance.
+
+### Local data and controls
+
+| Setting / location | Purpose |
+| :--- | :--- |
+| `%LOCALAPPDATA%\ddm-devtools` | Default Windows data directory |
+| `cache\` | Versioned index snapshots containing local paths and indexed declarations |
+| `metrics\` | Bounded per-process metric files |
+| `daemon\` | Local daemon endpoint information and authentication token |
+| `DDM_DEVTOOLS_HOME` | Override the runtime data directory |
+| `DAYZ_VANILLA_SCRIPTS` | Specify a vanilla source directory for discovery |
+| `DDM_NO_METRICS=1` | Disable metric recording |
+| `--no-cache` | Disable persistent caching, metrics and shared daemon dispatch for the invocation |
+
+Keep daemon endpoint files private. To clear stored index or metric data, stop running clients and the daemon before removing the corresponding local directories. If you customize `DDM_DEVTOOLS_HOME`, ensure that the optional vanilla checkout can still be discovered or pass its source directory explicitly.
+
+## Limitations
+
+DDM DevTools is an advisory source-inspection toolkit, not an Enforce compiler.
+
+- **Parsing:** Class and method parsing is heuristic. Macros, conditional compilation, unusual syntax, global functions, native APIs and modded load order are not fully modeled. Lexical references do not resolve receivers; exact type spelling does not establish assignability.
+- **Coverage:** Oversized, unreadable and non-UTF-8 source files may be skipped. Reference indexing is capped at 20,000 candidates per file. Missing results are not proof that an API does not exist.
+- **Validation:** XML checks are not schema validation. PBO signature/key checks are based on filenames and presence, not cryptographic verification or matching key identity.
+- **Build and assets:** No PBO extraction, compilation, signing, P3D/PAA parsing, deployment, Workshop publishing or runtime QA is performed by the executable.
+- **Security:** Reads are restricted to configured roots using canonical path checks. There is no arbitrary shell execution tool or external network request from the executable. This is not an OS security sandbox; avoid untrusted concurrent directory changes and do not index entire drives.
+- **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified.
+- **Performance:** Cache reuse and tool timings are measurable; verified end-to-end agent acceleration and token savings have not been established.
+
+## Development
+
+Run the same checks configured in [GitHub Actions](.github/workflows/ci.yml):
 
 ```powershell
 go test ./...
 go vet ./...
-$env:CGO_ENABLED='0'
-$env:GOOS='windows'
-$env:GOARCH='amd64'
-go build -trimpath -ldflags '-s -w' -o ddm-devtools.exe .
+go build .
 ```
 
-Sources: https://community.bistudio.com/wiki/DayZ:Modding_Basics ; https://community.bistudio.com/wiki/Enscript ; https://modelcontextprotocol.io/ .
-
-## New in v0.2.0
+Build the Windows x64 binary and checksum without installing:
 
 ```powershell
-.\install.ps1 -Roots @('D:\git\ddm-market') -FetchVanilla -RegisterCodex -RegisterOpenCode
-$exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
-& $exe discover
-& $exe doctor --root D:\git\ddm-market --auto-vanilla
-& $exe check-method --root D:\git\ddm-market --auto-vanilla --class ItemBase --query EEInit
-& $exe ui
+.\build.ps1
 ```
 
-Discovery checks common Steam folders, libraryfolders.vdf, extracted script paths and DAYZ_VANILLA_SCRIPTS. The installer can fetch https://github.com/BohemiaInteractive/DayZ-Script-Diff into the local application data folder when requested; the current public snapshot may differ from the installed DayZ build. It is not redistributed with this project. To update it manually, use `git -C "$env:LOCALAPPDATA\ddm-devtools\vanilla" pull --ff-only`. MCP roots remain explicit and must be updated when switching projects; multiple roots are supported. Shared snapshots remain available; v0.3.0 adds an optional shared daemon for identical ordered root sets. The dashboard reads bounded local per-process metric files; it cannot infer token savings or actual agent speedup. `DDM_NO_METRICS=1` disables metrics; cache snapshots retain source paths and signatures locally. Delete the cache/metrics folders to clear them. No automatic PBO extraction or full Enforce semantic analysis.
+The CI workflow runs tests, vet and build on both Windows and Linux. The installer targets Windows; the presence of Linux CI does not imply a supported Linux installer.
 
+The executable is unsigned. The generated SHA-256 manifest checks package consistency, not publisher authenticity.
 
-## New in v0.3.0
+| File | Responsibility |
+| :--- | :--- |
+| [main.go](main.go) | CLI, MCP protocol, parser, index and auditing |
+| [semantic.go](semantic.go) | Lexical reference index and advisory signature checks |
+| [v2.go](v2.go) | Discovery, persistent cache, dependencies and dashboard |
+| [daemon.go](daemon.go) | Shared index transport and lifecycle |
+| [watcher_windows.go](watcher_windows.go), [watcher_other.go](watcher_other.go) | Platform-specific directory watching and fallback |
+| [build.ps1](build.ps1), [install.ps1](install.ps1) | Windows build and installation |
+| [SKILL.md](SKILL.md) | Agent guidance and release preflight |
 
-Build directly from Git after closing all agents and the previous daemon (if running):
+## Resources
 
-```powershell
-git pull --ff-only
-.\build.ps1 -Install -Roots @('D:\git\ddm-market') -FetchVanilla -RegisterCodex -RegisterOpenCode
-```
+- [Changelog](CHANGELOG.md)
+- [Agent skill and release preflight](SKILL.md)
+- [DayZ Modding Basics](https://community.bistudio.com/wiki/DayZ:Modding_Basics)
+- [Enforce Script reference](https://community.bistudio.com/wiki/Enscript)
+- [Official DayZ script repository](https://github.com/BohemiaInteractive/DayZ-Script-Diff)
+- [Model Context Protocol](https://modelcontextprotocol.io/)
 
-Requires Go 1.23+ and PowerShell 7. If Go is missing, install it with winget install --id GoLang.Go -e, reopen PowerShell, and retry. The build script tests and vets the source before building the EXE and generating the checksum. The existing installer backs up agent configuration.
+---
 
-Start the shared process in a separate terminal (same ordered roots and auto-vanilla options as the MCP clients):
-
-```powershell
-$exe = "$env:LOCALAPPDATA\ddm-devtools\ddm-devtools.exe"
-& $exe daemon --root D:\git\ddm-market --auto-vanilla
-```
-
-MCP and supported CLI calls automatically use that daemon if its version and exact root configuration match. Stop it with Ctrl+C. With no matching daemon they use a local engine. Each distinct ordered root set has its own daemon endpoint; no agent can add roots through the daemon. Keep the endpoint token file private. This is not an OS security boundary. Native Windows notifications trigger debounced metadata rescans; there is a periodic fallback for dropped notifications and non-Windows builds. The tool does not automatically trust an arbitrary agent workspace.
-
-```powershell
-& $exe find-references --root D:\git\ddm-market --auto-vanilla --query EEInit
-& $exe check-call --root D:\git\ddm-market --auto-vanilla --class ItemBase --query SetHealth --argc 1
-& $exe validate-enforce --root D:\git\ddm-market --auto-vanilla --path D:\git\ddm-market
-```
-
-The reference index is lexical (up to 20,000 call/declaration candidates per file, truncation reported). It does not resolve receivers or global function declarations. Signature checks support ordinary parameters, defaults and generic types; exact spelling is not assignability. Override diagnostics are advisory, particularly with modded class chains, conditional compilation and native API. No claim of a full AST, compiler, automatic project switch, real token savings or end-to-end speedup.
+<p align="center"><strong>DDM DevTools</strong> · Developed by <a href="https://github.com/Deagles12">Deagles</a></p>
