@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,8 +18,20 @@ import (
 
 // Read-only, bounded Git object inspection. No shell, diff drivers, filters,
 // hooks, or caller-provided revision expressions.
-func gitReviewRead(parent context.Context, root string, limitBytes int64, args ...string)([]byte,error){
-	ctx,cancel:=context.WithTimeout(parent,15*time.Second)
+func gitReviewRead(parent context.Context,root string,limitBytes int64,args ...string)([]byte,error) {
+	return gitReviewReadInput(parent,root,limitBytes,"",args...)
+}
+
+// Keep stderr bounded even when Git emits a large diagnostic.
+type reviewStderr struct { b []byte }
+func (s *reviewStderr) Write(p []byte)(int,error) {
+	n:=min(len(p),2048-len(s.b))
+	s.b=append(s.b,p[:n]...)
+	return len(p),nil
+}
+
+func gitReviewReadInput(parent context.Context, root string, limitBytes int64,input string,args ...string)([]byte,error){
+	ctx,cancel:=context.WithTimeout(parent,30*time.Second)
 	defer cancel()
 	fixed:=[]string{"--no-optional-locks","-c","core.fsmonitor=false","-C",root}
 	cmd:=exec.CommandContext(ctx,"git",append(fixed,args...)...)
@@ -26,29 +40,124 @@ func gitReviewRead(parent context.Context, root string, limitBytes int64, args .
 		if !strings.HasPrefix(strings.ToUpper(k),"GIT_"){cmd.Env=append(cmd.Env,v)}
 	}
 	cmd.Env=append(cmd.Env,"GIT_OPTIONAL_LOCKS=0","GIT_TERMINAL_PROMPT=0","GIT_LITERAL_PATHSPECS=1","GIT_NO_REPLACE_OBJECTS=1","GIT_NO_LAZY_FETCH=1")
-	cmd.Stderr=io.Discard
+	var stderr reviewStderr
+	cmd.Stderr=&stderr
+	if input!=""{cmd.Stdin=strings.NewReader(input)}
 	out,err:=cmd.StdoutPipe();if err!=nil{return nil,err}
 	if err=cmd.Start();err!=nil{return nil,err}
 	b,err:=io.ReadAll(io.LimitReader(out,limitBytes+1))
-	if err!=nil||int64(len(b))>limitBytes{_=cmd.Process.Kill();_=cmd.Wait();return nil,fmt.Errorf("Git output unreadable or over limit")}
-	if err=cmd.Wait();err!=nil{return nil,fmt.Errorf("Git object read failed: %w",err)}
+	if err!=nil||int64(len(b))>limitBytes {
+		_=cmd.Process.Kill();_=cmd.Wait()
+		if ctx.Err()!=nil{return nil,fmt.Errorf("git %s: %w",args[0],ctx.Err())}
+		return nil,fmt.Errorf("git %s output unreadable or over limit",args[0])
+	}
+	if err=cmd.Wait();err!=nil {
+		if ctx.Err()!=nil{return nil,fmt.Errorf("git %s: %w",args[0],ctx.Err())}
+		return nil,fmt.Errorf("git %s failed: %w (%s)",args[0],err,strings.TrimSpace(string(stderr.b)))
+	}
 	return b,nil
 }
 func validObjectID(s string)bool{
 	if len(s)!=40&&len(s)!=64{return false}
 	_,err:=hex.DecodeString(s);return err==nil
 }
-func gitOldSource(ctx context.Context,root,head,path string)([]byte,bool,error){
-	tree,err:=gitReviewRead(ctx,root,16384,"ls-tree","-z",head,"--",path)
-	if err!=nil{return nil,false,err}
-	if len(tree)==0{return nil,false,nil}
-	line,ok:=strings.CutSuffix(string(tree),"\x00")
-	if !ok||strings.ContainsRune(line,0){return nil,false,fmt.Errorf("ambiguous Git tree entry")}
-	meta,name,ok:=strings.Cut(line,"\t")
-	fields:=strings.Fields(meta)
-	if !ok||name!=path||len(fields)!=3||fields[1]!="blob"||(fields[0]!="100644"&&fields[0]!="100755")||!validObjectID(fields[2]){return nil,false,fmt.Errorf("unsupported Git tree entry")}
-	b,err:=gitReviewRead(ctx,root,maxFile,"cat-file","blob",fields[2])
-	return b,true,err
+type oldTreeBlob struct { path,id string; size int }
+type oldReviewSource struct { declarations []apiDeclaration; exists bool; err error }
+
+// Read all selected paths from the same immutable HEAD. ls-tree checks object
+// type/mode/size before cat-file receives any IDs. Chunk the path arguments for
+// Windows command-line limits and the blob batches for bounded memory.
+func gitOldSources(ctx context.Context,root,head string,paths []string) map[string]oldReviewSource {
+	out:=make(map[string]oldReviewSource,len(paths))
+	var blobs []oldTreeBlob
+	for start:=0;start<len(paths); {
+		end,chars:=start,0
+		for end<len(paths) {
+			n:=len(paths[end])+3
+			if end>start&&chars+n>8000 {break}
+			chars+=n;end++
+		}
+		group:=paths[start:end];start=end
+		wanted:=make(map[string]bool,len(group))
+		for _,p:=range group {wanted[p]=true}
+		args:=append([]string{"ls-tree","--full-tree","-l","-z",head,"--"},group...)
+		tree,err:=gitReviewRead(ctx,root,2<<20,args...)
+		if err!=nil {
+			for _,p:=range group {out[p]=oldReviewSource{err:err}}
+			continue
+		}
+		if len(tree)>0&&tree[len(tree)-1]!=0 {
+			for _,p:=range group {out[p]=oldReviewSource{err:fmt.Errorf("invalid Git tree output")}}
+			continue
+		}
+		for _,line:=range strings.Split(string(tree),"\x00") {
+			if line==""{continue}
+			meta,name,ok:=strings.Cut(line,"\t")
+			if !ok||!wanted[name] {continue}
+			fields:=strings.Fields(meta)
+			if len(fields)!=4||fields[1]!="blob"||(fields[0]!="100644"&&fields[0]!="100755")||!validObjectID(fields[2]) {
+				out[name]=oldReviewSource{err:fmt.Errorf("unsupported Git tree entry")}
+				continue
+			}
+			size,err:=strconv.Atoi(fields[3])
+			if err!=nil||size<0||size>maxFile {
+				out[name]=oldReviewSource{err:fmt.Errorf("HEAD source exceeds size limit or has invalid size")}
+				continue
+			}
+			blobs=append(blobs,oldTreeBlob{name,fields[2],size})
+		}
+	}
+	for start:=0;start<len(blobs); {
+		end,size:=start,0
+		for end<len(blobs) {
+			n:=blobs[end].size+128
+			if end>start&&size+n>maxFile+128 {break}
+			size+=n;end++
+		}
+		group:=blobs[start:end];start=end
+		var input strings.Builder
+		for _,b:=range group {input.WriteString(b.id);input.WriteByte('\n')}
+		data,err:=gitReviewReadInput(ctx,root,int64(size),input.String(),"cat-file","--batch")
+		if err!=nil {
+			// A failed batch is not success. Retry each immutable blob once
+			// in isolation, unless the caller cancelled. This also isolates
+			// a missing/corrupt object from other valid paths.
+			for _,b:=range group {
+				if ctx.Err()!=nil {out[b.path]=oldReviewSource{err:ctx.Err()};continue}
+				raw,readErr:=gitReviewRead(ctx,root,maxFile,"cat-file","blob",b.id)
+				if readErr==nil&&len(raw)!=b.size {readErr=fmt.Errorf("Git blob size mismatch")}
+				if readErr!=nil {out[b.path]=oldReviewSource{err:readErr};continue}
+				decl,parseErr:=apiDeclarations(raw,filepath.Join(root,filepath.FromSlash(b.path)),root)
+				out[b.path]=oldReviewSource{decl,true,parseErr}
+			}
+			continue
+		}
+		parsed,err:=parseReviewBatch(data,group,root)
+		if err!=nil {
+			for _,b:=range group {out[b.path]=oldReviewSource{err:err}}
+			continue
+		}
+		for p,v:=range parsed {out[p]=v}
+	}
+	return out
+}
+
+func parseReviewBatch(data []byte,blobs []oldTreeBlob,root string)(map[string]oldReviewSource,error) {
+	out:=make(map[string]oldReviewSource,len(blobs))
+	for _,b:=range blobs {
+		header,rest,ok:=bytes.Cut(data,[]byte{'\n'})
+		if !ok||len(header)>127{return nil,fmt.Errorf("invalid Git batch header")}
+		fields:=strings.Fields(string(header))
+		if len(fields)!=3||fields[0]!=b.id||fields[1]!="blob"||fields[2]!=strconv.Itoa(b.size) {
+			return nil,fmt.Errorf("unexpected Git batch object")
+		}
+		if len(rest)<=b.size||rest[b.size]!='\n'{return nil,fmt.Errorf("truncated Git batch blob")}
+		decl,err:=apiDeclarations(rest[:b.size],filepath.Join(root,filepath.FromSlash(b.path)),root)
+		out[b.path]=oldReviewSource{decl,true,err}
+		data=rest[b.size+1:]
+	}
+	if len(data)!=0{return nil,fmt.Errorf("unexpected trailing Git batch data")}
+	return out,nil
 }
 
 type apiDeclaration struct{
@@ -110,6 +219,16 @@ func (e *Engine) reviewDiff(ctx context.Context,a Args)(obj,error){
 	rows:=[]obj{}
 	total,checked:=0,0
 	maxRows:=min(limit(a.Limit),20)
+	selected:=make([]string,0,maxRows)
+	for _,f:=range files {
+		if !strings.EqualFold(filepath.Ext(f.Path),".c"){continue}
+		if len(selected)>=maxRows{break}
+		// Invalid paths consume the same row budget, but never reach Git.
+		selected=append(selected,f.Path)
+	}
+	validPaths:=make([]string,0,len(selected))
+	for _,p:=range selected {if filepath.IsLocal(filepath.FromSlash(p)){validPaths=append(validPaths,p)}}
+	oldSources:=gitOldSources(ctx,root,head,validPaths)
 	for _,f:=range files{
 		if err:=ctx.Err();err!=nil{return nil,err}
 		if !strings.EqualFold(filepath.Ext(f.Path),".c"){continue}
@@ -120,8 +239,8 @@ func (e *Engine) reviewDiff(ctx context.Context,a Args)(obj,error){
 		rel:=filepath.FromSlash(f.Path)
 		if !filepath.IsLocal(rel){row["reason"]="invalid relative path";continue}
 		p:=filepath.Join(root,rel)
-		old,oldExists,err:=gitOldSource(ctx,root,head,f.Path)
-		if err!=nil{row["reason"]=err.Error();continue}
+		old:=oldSources[f.Path]
+		if old.err!=nil{row["reason"]="HEAD: "+old.err.Error();continue}
 		var current []byte
 		st,err:=os.Lstat(p)
 		if err==nil{
@@ -130,9 +249,8 @@ func (e *Engine) reviewDiff(ctx context.Context,a Args)(obj,error){
 			current,err=readBound(safe,maxFile)
 			if err!=nil{row["reason"]="source unreadable or oversized";continue}
 		}else if !os.IsNotExist(err){row["reason"]="source metadata unavailable";continue}
-		if !oldExists&&current==nil{row["reason"]="no source in HEAD or working tree";continue}
-		before,err:=apiDeclarations(old,p,root)
-		if err!=nil{row["reason"]="HEAD: "+err.Error();continue}
+		if !old.exists&&current==nil{row["reason"]="no source in HEAD or working tree";continue}
+		before:=old.declarations
 		after,err:=apiDeclarations(current,p,root)
 		if err!=nil{row["reason"]="working tree: "+err.Error();continue}
 		removed,added:=declarationDelta(before,after)
