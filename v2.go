@@ -203,12 +203,8 @@ func (e *Engine) dependencies(q string, n int) (obj, error) {
 	for _, c := range e.byName[key] {
 		bases = append(bases, obj{"class": c.Name, "base": c.Base, "file": c.File, "module": c.Module, "base_indexed": c.Base == "" || len(e.byName[strings.ToLower(c.Base)]) > 0})
 	}
-	for _, cs := range e.byName {
-		for _, c := range cs {
-			if strings.EqualFold(c.Base, q) {
-				children = append(children, obj{"class": c.Name, "file": c.File, "module": c.Module, "line": c.Line})
-			}
-		}
+	for _, c := range e.children[key] {
+		children = append(children, obj{"class": c.Name, "file": c.File, "module": c.Module, "line": c.Line})
 	}
 	sort.Slice(children, func(i, j int) bool {
 		return fmt.Sprint(children[i]["class"], children[i]["file"], children[i]["line"]) < fmt.Sprint(children[j]["class"], children[j]["file"], children[j]["line"])

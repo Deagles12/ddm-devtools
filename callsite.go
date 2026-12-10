@@ -237,7 +237,7 @@ func (e *Engine) resolveCallsite(a Args)(obj,error){
 			for _,c:=range candidates{
 				if len(cands)>=6{break}
 				r:=obj{"class":c.Class.Name,"file":c.Class.File,"line":c.Method.Line,"signature":c.Method.Signature}
-				if shape,ok:=methodShape(c.Method);ok&&s.arityKnown{r["arity_compatible"]=s.argc>=shape.Required&&s.argc<=len(shape.Types)}
+				if shape,ok:=e.methodShapeLocked(c.Method);ok&&s.arityKnown{r["arity_compatible"]=s.argc>=shape.Required&&s.argc<=len(shape.Types)}
 				cands=append(cands,r)
 			}
 			row["candidates"]=cands

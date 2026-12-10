@@ -29,8 +29,9 @@ func indexCalls(source,path string,classes []Class) ([]CallRef,bool) {
  return indexCallTokens(ts,path,classes)
 }
 func indexCallTokens(ts []Token,path string,classes []Class) ([]CallRef,bool) {
- declarations:=map[string]bool{}
- for _,c:=range classes { for _,m:=range c.Methods { declarations[fmt.Sprintf("%s:%d",strings.TrimPrefix(m.Name,"~"),m.Line)]=true } }
+ type declarationKey struct { name string; line int }
+ declarations:=map[declarationKey]bool{}
+ for _,c:=range classes { for _,m:=range c.Methods { declarations[declarationKey{strings.TrimPrefix(m.Name,"~"),m.Line}]=true } }
  out:=[]CallRef{}
  for i:=0;i+1<len(ts);i++ {
   s:=ts[i].S
@@ -38,7 +39,7 @@ func indexCallTokens(ts []Token,path string,classes []Class) ([]CallRef,bool) {
   switch s {case "if","while","for","foreach","switch","return","sizeof","catch","typename","defined":continue}
   if len(out)>=maxCallsPerFile {return out,true}
   kind:="call_candidate"
-  if declarations[fmt.Sprintf("%s:%d",s,ts[i].Line)] {kind="declaration_or_call"}
+  if declarations[declarationKey{s,ts[i].Line}] {kind="declaration_or_call"}
   receiver:=""
   if i>=2 && ts[i-1].S=="." && ident(ts[i-2].S) {receiver=ts[i-2].S}
   out=append(out,CallRef{Symbol:s,File:path,Line:ts[i].Line,Receiver:receiver,Kind:kind})
@@ -56,8 +57,7 @@ func (e *Engine) findReferences(q string,n int,path string) (obj,error) {
   if scope!=""&&!within(scope,r.File){continue}
   total++;if len(results)<limit(n){results=append(results,r)}
  }
- truncated:=0
- for p,v:=range e.entries {if v.RefsTruncated&&(scope==""||within(scope,p)){truncated++}}
+ truncated:=e.truncatedFilesLocked(scope)
  return obj{"query":q,"results":results,"total":total,"truncated":total>len(results),"reference_truncated_files":truncated,"note":"Lexical call/declaration candidates; receiver types and overload resolution are not inferred. Verify with read_source."},nil
 }
 
@@ -109,6 +109,25 @@ func methodShape(m Method)(MethodShape,bool){
  return s,true
 }
 
+type cachedMethodShape struct {
+ shape MethodShape
+ ok bool
+ count int
+}
+
+// The caller holds the index read lock; shape slices are immutable.
+func (e *Engine) methodShapeLocked(m Method)(MethodShape,bool) {
+ if v,ok:=e.shapes[m.Signature];ok { return v.shape,v.ok }
+ return methodShape(m)
+}
+
+func (e *Engine) truncatedFilesLocked(scope string)int {
+ if scope=="" { return e.truncatedCount }
+ n:=0
+ for p,v:=range e.entries { if v.RefsTruncated&&within(scope,p) { n++ } }
+ return n
+}
+
 type Candidate struct {
  Class Class
  Method Method
@@ -149,7 +168,7 @@ func (e *Engine) checkCall(cl,q string,argc *int,types []string,n int)(obj,error
  candidates,incomplete:=e.candidatesLocked([]string{cl},q,nil)
  results:=[]obj{};arityMatches,exactMatches,unknown:=0,0,0
  for _,c:=range candidates{
-  s,ok:=methodShape(c.Method)
+  s,ok:=e.methodShapeLocked(c.Method)
   r:=obj{"class":c.Class.Name,"method":c.Method,"file":c.Class.File,"shape_known":ok}
   if ok{
    r["required_arguments"]=s.Required;r["max_arguments"]=len(s.Types);r["parameter_types"]=s.Types
@@ -176,11 +195,11 @@ func (e *Engine) validateEnforce(path string,n int)(obj,error){
   for _,f:=range entry.Issues{add(f)}
   for _,c:=range entry.Classes{
    for _,m:=range c.Methods{
-    s,ok:=methodShape(m);if !ok||!s.Override{continue};checked++
+    s,ok:=e.methodShapeLocked(m);if !ok||!s.Override{continue};checked++
     seeds:=[]string{c.Base};if c.Modded{seeds=append(seeds,c.Name)}
     candidates,incomplete:=e.candidatesLocked(seeds,m.Name,&c)
     matched,unknown:=false,false
-    for _,v:=range candidates{vshape,vok:=methodShape(v.Method);if !vok{unknown=true}else if sameTypes(s.Types,vshape.Types){matched=true}}
+    for _,v:=range candidates{vshape,vok:=e.methodShapeLocked(v.Method);if !vok{unknown=true}else if sameTypes(s.Types,vshape.Types){matched=true}}
     if matched{continue}
     kind:="override_unresolved";msg:="No indexed parent declaration for "+c.Name+"."+m.Name
     if len(candidates)>0{kind="override_signature_unconfirmed";msg="No exact indexed parent parameter-type match for "+c.Name+"."+m.Name}

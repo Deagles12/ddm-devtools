@@ -2,6 +2,10 @@
 
 ## Performance and reliability (unreleased)
 
+- Cache method shapes by signature with delta-based lifetime management; reuse signature formatting and typed declaration keys.
+- Maintain reverse inheritance and filename indexes incrementally for impact, dependency and log analysis. Preserve existing result ordering and ambiguity checks.
+- Avoid whole-index scans for unscoped reference truncation counters.
+
 - Allow concurrent index readers with an RWMutex and an atomic lookup counter; writers retain exclusive access.
 - Reuse bounded source reads within context requests and preserve uncovered lines in partially overlapping excerpts.
 - Limit fuzzy edit-distance work to a narrow band, using stack buffers for ordinary identifiers.

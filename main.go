@@ -67,6 +67,9 @@ type Engine struct {
 	refreshMu            sync.Mutex
 	workSlots            chan struct{}
 	classCount, methodCount, refCount, truncatedCount int
+	children map[string][]Class
+	pathsByName map[string][]string
+	shapes map[string]cachedMethodShape
 	refreshing           bool
 	generation           uint64
 	roots                []string
@@ -274,13 +277,15 @@ func matching(t []Token, i int, open, close string) int {
 	}
 	return -1
 }
+var signatureReplacer = strings.NewReplacer(" (", "(", "( ", "(", " )", ")", " ,", ",", " <", "<", "< ", "<", " >", ">", " [", "[", " ]", "]", "~ ", "~")
+
 func signature(t []Token) string {
 	p := make([]string, len(t))
 	for i, x := range t {
 		p[i] = x.S
 	}
 	s := strings.Join(p, " ")
-	s = strings.NewReplacer(" (", "(", "( ", "(", " )", ")", " ,", ",", " <", "<", "< ", "<", " >", ">", " [", "[", " ]", "]", "~ ", "~").Replace(s)
+	s = signatureReplacer.Replace(s)
 	if len(s) > 512 {
 		s = s[:512] + "…"
 	}

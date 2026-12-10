@@ -42,20 +42,21 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 	e.lookups.Add(1)
 	const maxNodes=256
 	target:=strings.ToLower(a.Class)
-	children:=map[string][]string{}
-	for key,defs:=range e.byName{
-		for _,c:=range defs{
-			if c.Base!=""{parent:=strings.ToLower(c.Base);children[parent]=append(children[parent],key)}
-		}
+	// Only sort names for visited parents; the reverse graph is indexed.
+	children:=func(parent string)[]string {
+		defs:=e.children[parent]
+		names:=make([]string,0,len(defs))
+		for _,c:=range defs { names=append(names,strings.ToLower(c.Name)) }
+		sort.Strings(names)
+		return names
 	}
-	for key:=range children{sort.Strings(children[key])}
 	type node struct{key string;depth int}
 	queue:=[]node{{target,0}}
 	seen:=map[string]bool{target:true}
 	graphLimited:=false
 	for i:=0;i<len(queue);i++{
 		v:=queue[i]
-		for _,child:=range children[v.key]{
+		for _,child:=range children(v.key){
 			if seen[child]{continue}
 			if len(queue)>=maxNodes{graphLimited=true;continue}
 			seen[child]=true
@@ -92,8 +93,7 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 			}
 		}
 	}
-	truncatedFiles:=0
-	for p,entry:=range e.entries{if entry.RefsTruncated&&(scope==""||within(scope,p)){truncatedFiles++}}
+	truncatedFiles:=e.truncatedFilesLocked(scope)
 	return trimRows(obj{"class":a.Class,"method":a.Query,"class_indexed":len(e.byName[target])>0,"descendant_names":len(queue)-1,"graph_truncated":graphLimited,"declarations":declarations,"declarations_total":declTotal,"declarations_truncated":declTotal>len(declarations),"method_declarations":overrides,"method_declarations_total":overrideTotal,"method_declarations_truncated":overrideTotal>len(overrides),"reference_candidates":references,"reference_candidates_total":refTotal,"reference_candidates_truncated":refTotal>len(references),"skipped_files":e.skipped,"reference_truncated_files":truncatedFiles,"note":"Explicit inheritance only. Method-name references are lexical candidates, not resolved callers; unrelated classes may match. Scope filters returned evidence, not graph traversal."},"reference_candidates","method_declarations","declarations")
 }
 
@@ -142,6 +142,11 @@ func parseDiagnosticEvents(b []byte,maxEvents int)([]diagnosticEvent,int){
 	}
 	return events,total
 }
+func pathNameKey(p string)string {
+	p=strings.Trim(slashLower(p),"/")
+	return p[strings.LastIndex(p,"/")+1:]
+}
+
 func pathMatchScore(logPath,indexedPath string)int{
 	a,b:=strings.Trim(slashLower(logPath),"/"),strings.Trim(slashLower(indexedPath),"/")
 	if a==""||b==""{return 0}
@@ -162,9 +167,13 @@ func (e *Engine) diagnoseLog(a Args)(obj,error){
 	e.ensureIndex()
 	e.mu.RLock()
 	e.lookups.Add(1)
-	paths:=make([]string,0,len(e.entries))
-	for p:=range e.entries{paths=append(paths,p)}
-	sort.Strings(paths)
+	// Copy only matching filename buckets while holding the read lock.
+	// Full suffix scoring still resolves ties and ambiguous virtual paths.
+	paths:=map[string][]string{}
+	for _,event:=range events {
+		key:=pathNameKey(event.file)
+		if _,ok:=paths[key];!ok { paths[key]=append([]string(nil),e.pathsByName[key]...) }
+	}
 	skipped:=e.skipped
 	e.mu.RUnlock()
 	rows:=[]obj{}
@@ -177,7 +186,7 @@ func (e *Engine) diagnoseLog(a Args)(obj,error){
 			best:=0
 			matches:=[]string{}
 			count:=0
-			for _,path:=range paths{
+			for _,path:=range paths[pathNameKey(event.file)]{
 				score:=pathMatchScore(event.file,path)
 				if score==0||score<best{continue}
 				if score>best{best=score;matches=matches[:0];count=0}
