@@ -18,7 +18,20 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 		}
 		for _,r:=range entry.Refs { refs[strings.ToLower(r.Symbol)]=true }
 	}
-	for p:=range changed { mark(previous[p]);mark(next[p]) }
+	if previous==nil {
+		e.classCount,e.methodCount,e.refCount,e.truncatedCount=0,0,0,0
+	}
+	count:=func(entry Entry,delta int) {
+		e.classCount+=delta*len(entry.Classes)
+		for _,c:=range entry.Classes { e.methodCount+=delta*len(c.Methods) }
+		e.refCount+=delta*len(entry.Refs)
+		if entry.RefsTruncated { e.truncatedCount+=delta }
+	}
+	for p:=range changed {
+		before,after:=previous[p],next[p]
+		mark(before);mark(after)
+		count(before,-1);count(after,1)
+	}
 	pruneClasses:=func(idx map[string][]Class, keys map[string]bool) {
 		for k:=range keys {
 			old:=idx[k]

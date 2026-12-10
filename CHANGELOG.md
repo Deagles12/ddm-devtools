@@ -7,6 +7,9 @@
 - Limit fuzzy edit-distance work to a narrow band, using stack buffers for ordinary identifiers.
 - Store one class per method-name bucket even with overloads; retain all overload signatures.
 - Cache metric tool names, correct the dashboard version and preserve case-distinct source directories on case-sensitive systems.
+- Bound leaf operations across simultaneous MCP batches and daemon requests; avoid holding a slot for the batch coordinator.
+- Maintain index counts incrementally instead of traversing every class and reference bucket for statistics.
+- Skip excluded directories before canonical path checks, and retry immediately after detecting a file change during parsing.
 - Add regression tests for these changes. No MCP tools or public schemas added.
 
 ## 0.4.0-dev (unreleased)

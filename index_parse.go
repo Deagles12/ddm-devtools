@@ -17,6 +17,7 @@ type indexParseResult struct {
 	entry Entry
 	ok bool
 	problem string
+	retry bool
 }
 
 func (e *Engine) parseIndexJob(job indexParseJob) indexParseResult {
@@ -29,7 +30,11 @@ func (e *Engine) parseIndexJob(job indexParseJob) indexParseResult {
 	classes,issues:=parseTokens(tokens,issues,p,job.root)
 	refs,truncated:=indexCallTokens(tokens,p,classes)
 	st,err:=os.Stat(p)
-	if err!=nil||st.Size()!=job.size||!st.ModTime().Equal(job.mod){return fail("source changed during indexing; retry refresh")}
+	if err!=nil||st.Size()!=job.size||!st.ModTime().Equal(job.mod){
+		result:=fail("source changed during indexing; retry refresh")
+		result.retry=true
+		return result
+	}
 	return indexParseResult{ok:true,entry:Entry{Size:job.size,Mod:job.mod,Classes:classes,Issues:issues,Refs:refs,RefsTruncated:truncated}}
 }
 

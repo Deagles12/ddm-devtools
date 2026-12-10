@@ -86,3 +86,57 @@ func BenchmarkSymbolDistance(b *testing.B) {
 	b.ReportAllocs()
 	for i:=0;i<b.N;i++ { _=symbolDistance("getquantity","getquantaty",2) }
 }
+
+func TestIndexCountsAfterDeltaAndRebuild(t *testing.T) {
+	e,r:=fixture(t)
+	e.refresh(false)
+	check:=func() {
+		t.Helper()
+		stats:=e.stats()
+		classes,methods,refs,truncated:=0,0,0,0
+		for _,entry:=range e.entries {
+			classes+=len(entry.Classes)
+			for _,c:=range entry.Classes { methods+=len(c.Methods) }
+			refs+=len(entry.Refs)
+			if entry.RefsTruncated { truncated++ }
+		}
+		if stats["classes"]!=classes||stats["methods"]!=methods||stats["reference_candidates"]!=refs||stats["reference_truncated_files"]!=truncated { t.Fatal(stats,classes,methods,refs,truncated) }
+	}
+	check()
+	put(t,filepath.Join(r,"new.c"),"class Added { void Alpha() { Foo(); } }")
+	e.invalidate()
+	e.refresh(false)
+	check()
+	put(t,filepath.Join(r,"new.c"),"class Replacement {}")
+	e.invalidate()
+	e.refresh(false)
+	check()
+	e.refresh(true)
+	check()
+}
+
+func TestCancelledLeafWaitingForSlot(t *testing.T) {
+	e,_:=fixture(t)
+	for i:=0;i<cap(e.workSlots);i++ { e.workSlots<-struct{}{} }
+	defer func(){for len(e.workSlots)>0 { <-e.workSlots }}()
+	ctx,cancel:=context.WithCancel(context.Background())
+	done:=make(chan error,1)
+	go func(){_,err:=e.callContext(ctx,"index_stats",Args{});done<-err}()
+	cancel()
+	select {
+	case err:=<-done: if err!=context.Canceled { t.Fatal(err) }
+	case <-time.After(2*time.Second): t.Fatal("waiting leaf did not cancel")
+	}
+}
+
+func TestChangedDuringScanInvalidatesFreshness(t *testing.T) {
+	e,_:=fixture(t)
+	e.refresh(false)
+	e.invalidate()
+	e.refreshWithScan(false,func(previous map[string]Entry,force bool)indexScan {
+		result:=e.scanIndex(previous,force)
+		result.retry=true
+		return result
+	})
+	if !e.last.IsZero() { t.Fatal("partial scan marked fresh") }
+}

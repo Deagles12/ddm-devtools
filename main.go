@@ -65,6 +65,8 @@ type Entry struct {
 type Engine struct {
 	mu                   sync.RWMutex
 	refreshMu            sync.Mutex
+	workSlots            chan struct{}
+	classCount, methodCount, refCount, truncatedCount int
 	refreshing           bool
 	generation           uint64
 	roots                []string
@@ -95,7 +97,7 @@ func within(root, p string) bool {
 	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
 }
 func newEngine(roots []string) (*Engine, error) {
-	e := &Engine{entries: map[string]Entry{}, byName: map[string][]Class{}, methods: map[string][]Class{}}
+	e := &Engine{entries: map[string]Entry{}, byName: map[string][]Class{}, methods: map[string][]Class{}, workSlots: make(chan struct{}, maxConcurrentMCP)}
 	for _, p := range roots {
 		a, err := canonical(p)
 		if err != nil {
@@ -388,6 +390,7 @@ type indexScan struct {
 	changed map[string]bool
 	hits, reads, skipped int
 	problems []string
+	retry bool
 }
 
 // Previous entry maps are immutable after publication; only the refresh writer
@@ -411,14 +414,14 @@ func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, wor
 				return nil
 			}
 			if d.IsDir() {
+				if p != root && skipDir(d.Name()) {
+					return filepath.SkipDir
+				}
 				if p != root {
 					if _, er := e.safe(p); er != nil {
 						result.skipped++
 						return filepath.SkipDir
 					}
-				}
-				if p != root && skipDir(d.Name()) {
-					return filepath.SkipDir
 				}
 				return nil
 			}
@@ -459,6 +462,7 @@ func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, wor
 	parsed := e.parseIndexJobs(jobs, workers)
 	for i, item := range parsed {
 		if !item.ok {
+			result.retry = result.retry || item.retry
 			result.skipped++
 			if len(result.problems)<20 { result.problems=append(result.problems,item.problem) }
 			continue
@@ -511,10 +515,10 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 	if len(changed) > 0 { e.applyIndexDelta(previous, next, changed) }
 	e.indexReady = true
 	e.refreshing = false
-	if generation == e.generation {
+	if generation == e.generation && !result.retry {
 		e.last = time.Now()
 	} else {
-		// A watcher invalidation during the scan must not be lost.
+		// A watcher invalidation or a concurrent file change requires another scan.
 		e.last = time.Time{}
 	}
 	e.mu.Unlock()
@@ -532,13 +536,11 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 	return out
 }
 func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
-	n, m, refs, truncated := 0, 0, 0, 0
-	for _, rs := range e.refs { refs += len(rs) }; for _, entry := range e.entries { if entry.RefsTruncated { truncated++ } }
-	for _, cs := range e.byName {
-		n += len(cs)
-		for _, c := range cs {
-			m += len(c.Methods)
-		}
+	n, m, refs, truncated := e.classCount, e.methodCount, e.refCount, e.truncatedCount
+	// Before the first publication, a disk cache may have populated entries
+	// without building lookup buckets. Keep the existing pre-index semantics.
+	if !e.indexReady {
+		for _, entry := range e.entries { if entry.RefsTruncated { truncated++ } }
 	}
 	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": int(e.lookups.Load()), "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
@@ -980,6 +982,17 @@ func (e *Engine) call(name string, a Args) (any, error) {
 func (e *Engine) callContext(ctx context.Context, name string, a Args) (result any, err error) {
 	if err := ctx.Err(); err != nil { return nil, err }
 	start := time.Now()
+	// Bound leaf work across all callers, including concurrent nested jobs.
+	// Batch itself must not hold a slot while waiting for its children.
+	if name != "batch" {
+		select {
+		case e.workSlots <- struct{}{}:
+			defer func() { <-e.workSlots }()
+		case <-ctx.Done():
+			return nil,ctx.Err()
+		}
+		if err := ctx.Err(); err != nil { return nil,err }
+	}
 	if e.persist {
 		defer func() { recordMetric(name, start, result, err) }()
 	}
