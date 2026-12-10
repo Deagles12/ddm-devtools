@@ -2,6 +2,7 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add `impact_analysis` for transitive explicit inheritance and lexical method references; add `diagnose_log` for bounded source correlation with ambiguity reporting.
 - Add `validate_changed` (fixed read-only Git status) and static `release_check`; external release evidence remains mandatory.
 - Add bounded lexical `get_context` and `project_map` MCP/CLI commands.
 - Reuse lexer tokens for declaration and reference indexing.

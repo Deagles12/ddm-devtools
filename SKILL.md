@@ -33,3 +33,5 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 - Start broad code discovery with `get_context` (query with relevant identifiers; budget_bytes 4000–12000). Verify exact declarations and call compatibility with existing tools. Use `project_map` for a compact workspace inventory. The context ranking is lexical, not proof of semantic resolution.
 
 - Before review, use `validate_changed` on an allowed Git repository root, then verify dependent callers manually. Before release, use `release_check` with the owner-confirmed Workshop ID on the actual release directory. External build, signing and runtime checks remain mandatory; do not treat NOT_TESTED as PASS.
+
+- Before changing a class API, use `impact_analysis` with the exact class and method names; inspect lexical reference candidates instead of treating them as resolved calls. For runtime errors, use `diagnose_log` on an allowed log file, check source-revision alignment and verify ambiguous paths. A matched frame is not proof of a root cause.

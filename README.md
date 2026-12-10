@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 19 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+DDM DevTools exposes 21 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
 
 ### Codex and OpenCode
 
@@ -192,6 +192,8 @@ All tools are read-only with respect to project files. Index refreshes and diagn
 
 | Tool | Key arguments | Purpose |
 | :--- | :--- | :--- |
+| `impact_analysis` | `class`, `query`, `path`, `limit` | Trace explicit descendants and lexical method-reference candidates. |
+| `diagnose_log` | `path`, `limit` | Match error frames to indexed source paths and snippets; flag ambiguous files. |
 | `release_check` | `path`, `workshop_id`, `limit` | Static package preflight; unverified external checks remain NOT_TESTED. |
 | `validate_changed` | `path`, `limit` | Run advisory validation on changed Enforce files in an allowed Git working tree. |
 | `get_context` | `query`, `path`, `limit`, `budget_bytes` | Rank matching symbols and return bounded, deduplicated source excerpts and lexical references. |
@@ -268,6 +270,7 @@ The CLI returns structured JSON for inspection commands. Each invocation starts 
 | `find-class`, `find-method`, `describe` | Search and inspect declarations |
 | `inheritance`, `dependencies`, `check-method` | Inspect class relationships and inherited methods |
 | `find-references`, `check-call`, `validate-enforce` | Advisory reference and signature checks |
+| `impact-analysis`, `diagnose-log` | Advisory change impact and source-correlated error diagnosis |
 | `release-check`, `validate-changed` | Static release preflight and Git change validation |
 | `get-context`, `project-map` | Ranked context and project inventory |
 | `read`, `audit`, `logs` | Read source, audit a directory or analyze a log file |
