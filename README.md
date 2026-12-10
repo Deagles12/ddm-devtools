@@ -413,3 +413,5 @@ Changed source files are parsed with up to four workers (bounded by GOMAXPROCS).
 Run `ddm-devtools benchmark --root <mod> --auto-vanilla --trials 5 --query ItemBase`. This command bypasses daemon, persistent cache and metrics; it reports actual per-trial and median scan times, worker count, and warm tool JSON response sizes. It alternates single/parallel ordering, omits a speed ratio when scans differ or files were skipped, and does not flush the OS file cache. It is not an agent benchmark; tool results have different content and response bytes are not token counts.
 
 Project scope remains explicit ordered roots. Multi-workspace daemon and AgentForge-specific integration are excluded from the roadmap.
+
+Callsite inference also recognizes simple fields declared in the enclosing class, `this.field.Method()` and possible implicit `this` calls. Inherited fields and global function resolution remain unsupported; an implicit receiver is only a candidate.

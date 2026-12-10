@@ -11,6 +11,7 @@ type bodyScope struct {
 	class,base,method string
 	modded bool
 	paramsStart,paramsEnd int
+	classStart,classEnd int
 	start,end int
 }
 
@@ -45,7 +46,7 @@ func methodBodies(t []Token,line int)[]bodyScope{
 					last:=matching(t,end+1,"{","}")
 					if last<0||last>=k{p=k;continue}
 					if valid&&line>=t[end+1].Line&&line<=t[last].Line{
-						out=append(out,bodyScope{class:t[i+1].S,base:base,method:t[p-1].S,modded:i>0&&t[i-1].S=="modded",paramsStart:p+1,paramsEnd:end,start:end+1,end:last})
+						out=append(out,bodyScope{class:t[i+1].S,base:base,method:t[p-1].S,modded:i>0&&t[i-1].S=="modded",paramsStart:p+1,paramsEnd:end,classStart:j,classEnd:k,start:end+1,end:last})
 					}
 					p=last;seg=p+1
 				}else{p=end}
@@ -57,7 +58,7 @@ func methodBodies(t []Token,line int)[]bodyScope{
 
 type receiverBinding struct{typ,origin string}
 func qualifier(s string)bool{
-	switch s{case "ref","autoptr","out","inout","const","notnull":return true};return false
+	switch s{case "ref","autoptr","out","inout","const","notnull","private","protected","public","static":return true};return false
 }
 func reservedType(s string)bool{
 	switch s{case "return","throw","break","continue","delete","new","case","else","if","while","for","foreach","switch","do","default","void":return true};return false
@@ -118,7 +119,35 @@ type siteCandidate struct{
 	argc int
 	arityKnown bool
 }
+// Only ordinary fields declared directly in this class body are considered.
+func fieldBindings(t []Token,b bodyScope)map[string]receiverBinding{
+	out:=map[string]receiverBinding{}
+	start:=b.classStart+1
+	for i:=start;i<b.classEnd;i++{
+		switch t[i].S{
+		case "{":
+			end:=matching(t,i,"{","}")
+			if end<0||end>=b.classEnd{return out}
+			i=end;start=i+1
+		case ";":
+			part:=t[start:i]
+			if name,v,ok:=simpleDecl(part);ok{
+				// Ignore ambiguous multiple declarators, macros and method declarations.
+				supported:=true
+				depth:=0
+				for _,x:=range part{
+					switch x.S{case "<","(","[":depth++;case ">",")","]":depth--;case "#":supported=false;case ",":if depth==0{supported=false}}
+				}
+				if supported{v.origin="declared_field";if _,exists:=out[name];exists{v.typ=""};out[name]=v}
+			}
+			start=i+1
+		}
+	}
+	return out
+}
+
 func scanBody(t []Token,b bodyScope,line int,query string,maxSites int)[]siteCandidate{
+	fields:=fieldBindings(t,b)
 	scopes:=[]map[string]receiverBinding{parameterBindings(t[b.paramsStart:b.paramsEnd]),{}}
 	out:=[]siteCandidate{}
 	paren:=0
@@ -153,11 +182,20 @@ func scanBody(t []Token,b bodyScope,line int,query string,maxSites int)[]siteCan
 				case "super":
 					if !b.modded&&b.base!=""{s.typ=b.base;s.origin="explicit_base"}else{s.origin="modded_or_unknown_base"}
 				default:
+					found:=false
 					for j:=len(scopes)-1;j>=0;j--{
-						if v,ok:=scopes[j][s.receiver];ok{s.typ=v.typ;s.origin=v.origin;break}
+						if v,ok:=scopes[j][s.receiver];ok{s.typ=v.typ;s.origin=v.origin;found=true;break}
 					}
+					if !found {if v,ok:=fields[s.receiver];ok{s.typ=v.typ;s.origin=v.origin}}
 				}
+			}else if i>=4&&t[i-3].S=="."&&t[i-4].S=="this"&&(i<5||(t[i-5].S!="."&&t[i-5].S!=":")){
+				// this.field.Method() is unambiguous about its field receiver;
+				// local variables with the same name do not shadow it.
+				if v,ok:=fields[s.receiver];ok{s.typ=v.typ;s.origin="explicit_this_field"}
 			}
+		}else if i>0&&t[i-1].S!="."&&t[i-1].S!=":"&&t[i-1].S!="new"{
+			// An unqualified call may resolve to a global function instead.
+			s.typ=b.class;s.origin="implicit_this_candidate"
 		}
 		out=append(out,s)
 		if len(out)>=maxSites{break}
@@ -209,7 +247,7 @@ func (e *Engine) resolveCallsite(a Args)(obj,error){
 		}
 		rows=append(rows,row)
 	}
-	return trimRows(obj{"file":p,"line":a.From,"calls":rows,"calls_truncated":truncated,"note":"Heuristic receiver candidates from this, explicit super, simple parameters and block-local declarations. Unsupported expressions, fields, globals, macros, shadowing in unusual syntax and mod load order are not fully resolved. Confirm with real compiler."},"calls")
+	return trimRows(obj{"file":p,"line":a.From,"calls":rows,"calls_truncated":truncated,"note":"Heuristic receiver candidates from this, explicit super, simple parameters, block-local declarations, direct fields and possible implicit this. Global functions, inherited fields, unsupported expressions, macros, unusual shadowing and mod load order are not fully resolved. Confirm with real compiler."},"calls")
 }
 func callsiteTools()[]obj{
 	return []obj{tool("resolve_callsite","Inspect calls on an exact Enforce source line, infer simple receiver candidates and return indexed method signatures.",schema(obj{"path":obj{"type":"string"},"from":obj{"type":"integer","minimum":1},"query":obj{"type":"string"},"limit":obj{"type":"integer","minimum":1,"maximum":100}},"path","from"))}
