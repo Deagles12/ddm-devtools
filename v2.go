@@ -51,7 +51,10 @@ func uniqueDirs(ps []string) []string {
 		if err != nil {
 			continue
 		}
-		k := strings.ToLower(a)
+		k := a
+		if os.PathSeparator == '\\' {
+			k = strings.ToLower(a)
+		}
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, a)
@@ -192,8 +195,8 @@ func (e *Engine) dependencies(q string, n int) (obj, error) {
 		return nil, fmt.Errorf("class required")
 	}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	key := strings.ToLower(q)
 	bases := []obj{}
 	children := []obj{}
@@ -224,8 +227,8 @@ func (e *Engine) checkMethod(q, cl string) (obj, error) {
 		return nil, fmt.Errorf("class and query required")
 	}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	seen := map[string]bool{}
 	queue := []string{cl}
 	hits := []obj{}
@@ -265,20 +268,20 @@ type metric struct {
 }
 
 var metricWriteMu sync.Mutex
+var metricToolNames = sync.OnceValue(func() map[string]bool {
+	names := make(map[string]bool)
+	for _, t := range toolsList() {
+		if name,ok := t["name"].(string); ok { names[name]=true }
+	}
+	return names
+})
 
 func recordMetric(name string, start time.Time, v any, err error) {
 	d := dataDir()
 	if d == "" || os.Getenv("DDM_NO_METRICS") == "1" {
 		return
 	}
-	known := false
-	for _, t := range toolsList() {
-		if t["name"] == name {
-			known = true
-			break
-		}
-	}
-	if !known {
+	if !metricToolNames()[name] {
 		name = "unknown"
 	}
 	b, _ := json.Marshal(v)
@@ -334,7 +337,7 @@ func dashboard() error {
 	}
 	defer l.Close()
 	host := l.Addr().String()
-	t := template.Must(template.New("dashboard").Parse(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>DDM DevTools</title><style>body{font:16px system-ui;background:#101218;color:#e4e7ef;max-width:750px;margin:60px auto;padding:20px}h1{font-size:30px}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt,dd{background:#202530;padding:18px;margin:0}small{color:#a0a9ba}</style><h1>DDM DevTools · 0.3.1</h1><p>Local tool usage · refreshes every 5 seconds</p><dl><dt>Calls</dt><dd>{{.calls}}</dd><dt>Errors</dt><dd>{{.errors}}</dd><dt>Response bytes</dt><dd>{{.response_bytes}}</dd><dt>Tool time (ms)</dt><dd>{{printf "%.2f" .tool_ms}}</dd></dl><small>{{.note}}</small>`))
+	t := template.Must(template.New("dashboard").Parse(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>DDM DevTools</title><style>body{font:16px system-ui;background:#101218;color:#e4e7ef;max-width:750px;margin:60px auto;padding:20px}h1{font-size:30px}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt,dd{background:#202530;padding:18px;margin:0}small{color:#a0a9ba}</style><h1>DDM DevTools · `+version+`</h1><p>Local tool usage · refreshes every 5 seconds</p><dl><dt>Calls</dt><dd>{{.calls}}</dd><dt>Errors</dt><dd>{{.errors}}</dd><dt>Response bytes</dt><dd>{{.response_bytes}}</dd><dt>Tool time (ms)</dt><dd>{{printf "%.2f" .tool_ms}}</dd></dl><small>{{.note}}</small>`))
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.Method != "GET" || r.URL.Path != "/" {

@@ -6,7 +6,7 @@
 ![Platform](https://img.shields.io/badge/Windows-x64-2563EB?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-25%20tools-475569?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.4.0--dev-64748B?style=flat-square)
-![CI](https://github.com/Deagles12/ddm-devtools/actions/workflows/ci.yml/badge.svg?branch=feature%2Fv0.4.0)
+![CI](https://github.com/Deagles12/ddm-devtools/actions/workflows/ci.yml/badge.svg?branch=main)
 
 [Quick start](#quick-start) · [What it does](#what-it-does) · [Performance](#performance) · [MCP tools](#mcp-tools) · [CLI](#cli-reference) · [Changelog](CHANGELOG.md)
 
@@ -14,7 +14,7 @@ DDM DevTools gives Codex, OpenCode and other local MCP clients access to indexed
 
 It is a standalone Go executable with no third-party Go dependencies, no required LLM, no API key and no cloud service. Project access is read-only.
 
-> **Development preview:** 0.4.0-dev is currently developed on `feature/v0.4.0`. It is not a stable release.
+> **Development preview:** 0.4.0-dev is available on `main`. It is not a stable release.
 
 ## What it does
 
@@ -64,7 +64,7 @@ Requirements: Windows x64, Go 1.23+, PowerShell 7, Git and a local DayZ mod sour
 ```powershell
 git clone https://github.com/Deagles12/ddm-devtools.git
 cd ddm-devtools
-git switch feature/v0.4.0
+git switch main
 
 $root = 'D:\git\my-dayz-mod' # Replace with your actual directory
 .\build.ps1 -Install -Roots @($root) -FetchVanilla -RegisterCodex -RegisterOpenCode

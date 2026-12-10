@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -62,7 +63,7 @@ type Entry struct {
 	RefsTruncated bool
 }
 type Engine struct {
-	mu                   sync.Mutex
+	mu                   sync.RWMutex
 	refreshMu            sync.Mutex
 	refreshing           bool
 	generation           uint64
@@ -73,7 +74,8 @@ type Engine struct {
 	refs map[string][]CallRef
 	last                 time.Time
 	indexReady           bool
-	hits, reads, lookups int
+	hits, reads          int
+	lookups              atomic.Int64
 	skipped              int
 	problems             []string
 	persist              bool
@@ -538,7 +540,7 @@ func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 			m += len(c.Methods)
 		}
 	}
-	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": int(e.lookups.Load()), "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
 func limit(n int) int {
 	if n <= 0 {
@@ -550,9 +552,9 @@ func limit(n int) int {
 	return n
 }
 func (e *Engine) ensureIndex() {
-	e.mu.Lock()
+	e.mu.RLock()
 	fresh := (!e.last.IsZero() && time.Since(e.last) < 5*time.Second) || (e.refreshing && e.indexReady)
-	e.mu.Unlock()
+	e.mu.RUnlock()
 	if !fresh {
 		e.refresh(false)
 	}
@@ -562,9 +564,9 @@ func (e *Engine) find(q string, n int, method bool, class string, exact bool) (o
 		return nil, errors.New("query required")
 	}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	q = strings.ToLower(q)
 	idx := e.byName
 	if method {
@@ -629,9 +631,9 @@ func (e *Engine) describe(q string, n int) (obj, error) {
 		return nil, errors.New("class required")
 	}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	cs := e.byName[strings.ToLower(q)]
 	res := []obj{}
 	for _, c := range cs {
@@ -651,9 +653,9 @@ func (e *Engine) inheritance(q string, n int) (obj, error) {
 		return nil, errors.New("class required")
 	}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	nodes := []obj{}
 	queue := []string{q}
 	seen := map[string]bool{}
@@ -682,19 +684,30 @@ func (e *Engine) inheritance(q string, n int) (obj, error) {
 	}
 	return obj{"nodes": nodes, "note": "Explicit base declarations only; actual modded order depends on load order; unresolved is not necessarily an error"}, nil
 }
-func (e *Engine) source(p string, from, to int) (obj, error) {
+func (e *Engine) readSourceLines(p string) (string, []string, error) {
 	a, err := e.safe(p)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	b, err := readBound(a, maxFile)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if !utf8.Valid(b) {
-		return nil, errors.New("not UTF-8 text")
+		return "", nil, errors.New("not UTF-8 text")
 	}
-	lines := strings.Split(string(b), "\n")
+	return a, strings.Split(string(b), "\n"), nil
+}
+
+func (e *Engine) source(p string, from, to int) (obj, error) {
+	a, lines, err := e.readSourceLines(p)
+	if err != nil {
+		return nil, err
+	}
+	return sourceFromLines(a, lines, from, to)
+}
+
+func sourceFromLines(a string, lines []string, from, to int) (obj, error) {
 	if from < 1 {
 		from = 1
 	}
@@ -716,7 +729,8 @@ func (e *Engine) source(p string, from, to int) (obj, error) {
 	for i := from; i <= to; i++ {
 		s := fmt.Sprintf("%d: %s", i, strings.TrimRight(lines[i-1], "\r"))
 		if len(s) > 2000 {
-			s = string([]rune(s)[:min(1000, len([]rune(s)))]) + " [line truncated]"
+			runes := []rune(s)
+			s = string(runes[:min(1000, len(runes))]) + " [line truncated]"
 		}
 		if size+len(s) > 12000 {
 			break
@@ -935,7 +949,7 @@ func (e *Engine) audit(p string, n int) (obj, error) {
 	}
 	return obj{"path": a, "files_checked": files, "files_skipped": skips, "findings": issues, "total_findings": total, "counts": counts, "pbo_count": len(pbos), "bisign_count": len(sigs), "bikey_count": len(keys), "truncated": total > len(issues), "note": "Heuristic checks only: no Enforce compilation, macro preprocessing, P3D parsing or cryptographic verification; conditional macros may cause false positives"}, nil
 }
-func (e *Engine) stats() obj { e.mu.Lock(); defer e.mu.Unlock(); return e.statsLocked(false, 0) }
+func (e *Engine) stats() obj { e.mu.RLock(); defer e.mu.RUnlock(); return e.statsLocked(false, 0) }
 
 type Args struct {
 	Query string `json:"query"`
@@ -1279,13 +1293,13 @@ func main() {
 	}
 	if cmd == "doctor" {
 		cold := e.refresh(false)
-		e.mu.Lock()
+		e.mu.RLock()
 		sample := ""
 		for k := range e.byName {
 			sample = k
 			break
 		}
-		e.mu.Unlock()
+		e.mu.RUnlock()
 		start := time.Now()
 		if sample != "" {
 			for i := 0; i < 100; i++ {

@@ -10,21 +10,33 @@ import (
 
 func symbolDistance(a,b string,cap int) int {
 	if len(a)-len(b)>cap || len(b)-len(a)>cap{return cap+1}
-	prev,next:=make([]int,len(b)+1),make([]int,len(b)+1)
-	for j:=range prev{prev[j]=j}
-	for i:=1;i<=len(a);i++{
-		next[0]=i
-		best:=i
-		for j:=1;j<=len(b);j++{
+	// Queries are at most 128 bytes; the length filter bounds normal
+	// candidates to 130. Keep these rows on the stack and visit only the band.
+	var first, second [131]int
+	var prev,next []int
+	if len(b)<len(first) {
+		prev,next=first[:len(b)+1],second[:len(b)+1]
+	} else {
+		prev,next=make([]int,len(b)+1),make([]int,len(b)+1)
+	}
+	inf:=cap+1
+	for j:=range prev { prev[j]=min(j,inf) }
+	for i:=1;i<=len(a);i++ {
+		lo,hi:=max(1,i-cap),min(len(b),i+cap)
+		next[0]=min(i,inf)
+		if lo>1 { next[lo-1]=inf }
+		best:=next[0]
+		for j:=lo;j<=hi;j++ {
 			cost:=0
-			if a[i-1]!=b[j-1]{cost=1}
-			next[j]=min(prev[j]+1,next[j-1]+1,prev[j-1]+cost)
+			if a[i-1]!=b[j-1] { cost=1 }
+			next[j]=min(inf,prev[j]+1,next[j-1]+1,prev[j-1]+cost)
 			best=min(best,next[j])
 		}
-		if best>cap{return cap+1}
+		if hi<len(b) { next[hi+1]=inf }
+		if best>cap { return inf }
 		prev,next=next,prev
 	}
-	return prev[len(b)]
+	return min(prev[len(b)],inf)
 }
 
 type symbolKey struct{Name,Kind,Match string;Rank,Distance int}
@@ -57,9 +69,9 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	var scope string
 	if a.Path!=""{var err error;scope,err=e.safe(a.Path);if err!=nil{return nil,err}}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	keys:=[]symbolKey{}
 	addKeys:=func(k string,idx map[string][]Class){
 		for name:=range idx{

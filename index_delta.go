@@ -42,8 +42,14 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 	for _,p:=range paths {
 		for _,c:=range next[p].Classes {
 			k:=strings.ToLower(c.Name);e.byName[k]=append(e.byName[k],c)
+			// One class entry per method spelling, even when it has overloads.
+			seenMethods:=map[string]bool{}
 			for _,m:=range c.Methods {
-				k:=strings.ToLower(m.Name);e.methods[k]=append(e.methods[k],c)
+				k:=strings.ToLower(m.Name)
+				if !seenMethods[k] {
+					e.methods[k]=append(e.methods[k],c)
+					seenMethods[k]=true
+				}
 			}
 		}
 		for _,r:=range next[p].Refs { k:=strings.ToLower(r.Symbol);e.refs[k]=append(e.refs[k],r) }

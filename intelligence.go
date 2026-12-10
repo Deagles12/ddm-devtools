@@ -37,9 +37,9 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 	var scope string
 	if a.Path!=""&&a.Path!="."{var err error;scope,err=e.safe(a.Path);if err!=nil{return nil,err}}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	const maxNodes=256
 	target:=strings.ToLower(a.Class)
 	children:=map[string][]string{}
@@ -160,13 +160,13 @@ func (e *Engine) diagnoseLog(a Args)(obj,error){
 	if err!=nil{return nil,err}
 	events,total:=parseDiagnosticEvents(b,min(limit(a.Limit),20))
 	e.ensureIndex()
-	e.mu.Lock()
-	e.lookups++
+	e.mu.RLock()
+	e.lookups.Add(1)
 	paths:=make([]string,0,len(e.entries))
 	for p:=range e.entries{paths=append(paths,p)}
 	sort.Strings(paths)
 	skipped:=e.skipped
-	e.mu.Unlock()
+	e.mu.RUnlock()
 	rows:=[]obj{}
 	for _,event:=range events{
 		row:=obj{"log_line":event.line,"message":event.message,"source_status":"no_frame"}

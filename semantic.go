@@ -50,7 +50,7 @@ func (e *Engine) findReferences(q string,n int,path string) (obj,error) {
  if !ident(q) {return nil,fmt.Errorf("query must be a method identifier")}
  var scope string
  if path!="" && path!="." {p,err:=e.safe(path);if err!=nil{return nil,err};scope=p}
- e.ensureIndex();e.mu.Lock();defer e.mu.Unlock();e.lookups++
+ e.ensureIndex();e.mu.RLock();defer e.mu.RUnlock();e.lookups.Add(1)
  results:=[]CallRef{};total:=0
  for _,r:=range e.refs[strings.ToLower(q)] {
   if scope!=""&&!within(scope,r.File){continue}
@@ -145,7 +145,7 @@ func (e *Engine) checkCall(cl,q string,argc *int,types []string,n int)(obj,error
   v:=len(types);argc=&v;types=normalizeTypes(types)
  }
  if argc!=nil&&(*argc<0||*argc>128){return nil,fmt.Errorf("argc must be 0..128")}
- e.ensureIndex();e.mu.Lock();defer e.mu.Unlock();e.lookups++
+ e.ensureIndex();e.mu.RLock();defer e.mu.RUnlock();e.lookups.Add(1)
  candidates,incomplete:=e.candidatesLocked([]string{cl},q,nil)
  results:=[]obj{};arityMatches,exactMatches,unknown:=0,0,0
  for _,c:=range candidates{
@@ -167,7 +167,7 @@ func (e *Engine) checkCall(cl,q string,argc *int,types []string,n int)(obj,error
 
 func (e *Engine) validateEnforce(path string,n int)(obj,error){
  if path==""{path="."};scope,err:=e.safe(path);if err!=nil{return nil,err}
- e.ensureIndex();e.mu.Lock();defer e.mu.Unlock();e.lookups++
+ e.ensureIndex();e.mu.RLock();defer e.mu.RUnlock();e.lookups.Add(1)
  paths:=[]string{};for p:=range e.entries{if within(scope,p){paths=append(paths,p)}};sort.Strings(paths)
  findings:=[]Finding{};total,checked:=0,0
  add:=func(f Finding){total++;if len(findings)<limit(n){findings=append(findings,f)}}

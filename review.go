@@ -150,7 +150,7 @@ func (e *Engine) reviewDiff(ctx context.Context,a Args)(obj,error){
 		for k:=range names{keys=append(keys,k)}
 		sort.Strings(keys)
 		refs:=[]obj{}
-		e.mu.Lock()
+		e.mu.RLock()
 		for _,k:=range keys[:min(10,len(keys))]{
 			rs:=e.refs[strings.ToLower(k)]
 			samples:=[]CallRef{}
@@ -162,7 +162,7 @@ func (e *Engine) reviewDiff(ctx context.Context,a Args)(obj,error){
 			}
 			refs=append(refs,obj{"method":k,"lexical_candidates":count,"samples":samples})
 		}
-		e.mu.Unlock()
+		e.mu.RUnlock()
 		row["reference_candidates"]=refs
 		row["reference_methods_truncated"]=len(keys)>10
 	}

@@ -224,9 +224,9 @@ func (e *Engine) resolveCallsite(a Args)(obj,error){
 	truncated:=len(sites)>n
 	if truncated{sites=sites[:n]}
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	rows:=[]obj{}
 	for _,s:=range sites{
 		row:=obj{"owner_class":s.owner,"owner_method":s.method,"method":s.symbol,"receiver":s.receiver,"receiver_origin":s.origin,"receiver_type_candidate":s.typ,"status":"unresolved"}

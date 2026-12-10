@@ -1,5 +1,14 @@
 # Changelog
 
+## Performance and reliability (unreleased)
+
+- Allow concurrent index readers with an RWMutex and an atomic lookup counter; writers retain exclusive access.
+- Reuse bounded source reads within context requests and preserve uncovered lines in partially overlapping excerpts.
+- Limit fuzzy edit-distance work to a narrow band, using stack buffers for ordinary identifiers.
+- Store one class per method-name bucket even with overloads; retain all overload signatures.
+- Cache metric tool names, correct the dashboard version and preserve case-distinct source directories on case-sensitive systems.
+- Add regression tests for these changes. No MCP tools or public schemas added.
+
 ## 0.4.0-dev (unreleased)
 
 - Add `review_diff` MCP/CLI for bounded HEAD-to-working-tree class and method declaration differences and lexical reference candidates.

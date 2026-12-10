@@ -60,8 +60,8 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 	var scope string
 	if a.Path!="" { var err error; scope,err=e.safe(a.Path); if err!=nil { return nil,err } }
 	e.ensureIndex()
-	e.mu.Lock()
-	e.lookups++
+	e.mu.RLock()
+	e.lookups.Add(1)
 	var hits []contextHit
 	// Keep only the best bounded candidates while traversing the index.
 	maxHits := min(limit(a.Limit),32)
@@ -85,7 +85,7 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if len(hits)>maxHits { hits=hits[:maxHits] }
 	}
 	for p, entry:=range e.entries {
-		if err:=ctx.Err();err!=nil{e.mu.Unlock();return nil,err}
+		if err:=ctx.Err();err!=nil{e.mu.RUnlock();return nil,err}
 		if scope!="" && !within(scope,p) { continue }
 		rel,_:=filepath.Rel(e.roots[0],p)
 		for _,c:=range entry.Classes {
@@ -111,12 +111,35 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		}
 	}
 	skipped:=e.skipped
-	e.mu.Unlock()
+	e.mu.RUnlock()
 	results:=[]obj{}
 	out:=obj{"query":a.Query,"results":results,"total_candidates":total,"truncated":false,"skipped_files":skipped,"note":"Ranked lexical evidence; references and inheritance are not compiler-resolved. Budget is serialized JSON bytes, not model tokens."}
-	// Do not repeat overlapping source windows.
-	type span struct{ from,to int }
-	covered:=map[string][]span{}
+	// Reuse source reads within this request, with a bounded retained footprint.
+	// Count string headers as well as content; large files are not retained.
+	type sourceRead struct {
+		path string
+		lines []string
+		err error
+	}
+	const maxRetainedSource = 8 << 20
+	cached := map[string]sourceRead{}
+	retained := 0
+	read := func(path string, from, to int) (obj,error) {
+		v,ok := cached[path]
+		if !ok {
+			v.path,v.lines,v.err = e.readSourceLines(path)
+			size := 16*len(v.lines)
+			for _,line := range v.lines { size += len(line)+1 }
+			if v.err == nil && size <= maxRetainedSource-retained {
+				cached[path]=v
+				retained+=size
+			}
+		}
+		if v.err!=nil { return nil,v.err }
+		return sourceFromLines(v.path,v.lines,from,to)
+	}
+	// Suppress only lines already sent, not entire partially overlapping windows.
+	covered:=map[string]map[int]bool{}
 	sentRefs:=map[string]bool{}
 	for _,h:=range hits {
 		if err:=ctx.Err();err!=nil{return nil,err}
@@ -129,11 +152,18 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			if !sentRefs[key] { row["references"]=refs[key] }
 		}
 		from,to:=max(1,h.Line-2),h.Line+8
-		overlap:=false
-		for _,s:=range covered[h.File] { if from<=s.to && to>=s.from { overlap=true;break } }
-		if !overlap {
-			if source,err:=e.source(h.File,from,to);err==nil { row["source"]=source["lines"] } else { row["source_unavailable"]=true }
-		}
+		var included []int
+		if source,err:=read(h.File,from,to);err==nil {
+			var lines []string
+			for i,line:=range source["lines"].([]string) {
+				n:=source["from"].(int)+i
+				if !covered[h.File][n] {
+					lines=append(lines,line)
+					included=append(included,n)
+				}
+			}
+			if len(lines)>0 { row["source"]=lines }
+		} else { row["source_unavailable"]=true }
 		candidate:=append(results,row)
 		out["results"]=candidate
 		out["truncated"]=true
@@ -147,7 +177,10 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			if err!=nil { return nil,err }
 			if len(b)>budget { out["results"]=results;break }
 		}
-		if _,ok:=row["source"];ok { covered[h.File]=append(covered[h.File],span{from,to}) }
+		if _,ok:=row["source"];ok {
+			if covered[h.File]==nil { covered[h.File]=map[int]bool{} }
+			for _,n:=range included { covered[h.File][n]=true }
+		}
 		if _,ok:=row["references"];ok { sentRefs[key]=true }
 		results=candidate
 	}
@@ -164,9 +197,9 @@ func (e *Engine) projectMap(a Args) (obj,error) {
 	var scope string
 	if a.Path!="" { var err error; scope,err=e.safe(a.Path);if err!=nil{return nil,err} }
 	e.ensureIndex()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lookups++
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	e.lookups.Add(1)
 	type group struct { Root string; Module string; Files int; Classes int; Methods int }
 	groups:=map[string]*group{}
 	for p,entry:=range e.entries {
