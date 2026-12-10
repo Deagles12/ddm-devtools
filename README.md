@@ -14,7 +14,7 @@ DDM DevTools gives Codex, OpenCode and other local MCP clients access to indexed
 
 It is a standalone Go executable with no third-party Go dependencies, no required LLM, no API key and no cloud service. Project access is read-only.
 
-> **Development preview:** 0.4.0-dev is available on `main`. It is not a stable release.
+> **Development preview:** 0.4.0-dev is the current development preview, including the performance and context-efficiency improvements. It is not a stable release.
 
 ## What it does
 
@@ -53,7 +53,7 @@ The agent can use `get_context`, `search_symbols`, `check_call`, `read_source` a
 
 The new version is designed to reduce redundant tool calls and unnecessary context, improve API discovery, and avoid blocking all readers during indexing. Four workers are a concurrency limit, not proof of a fourfold speedup.
 
-**Verification:** the source revision [`949fc08`](https://github.com/Deagles12/ddm-devtools/commit/949fc08d6a98ba95c60be1fbe1f201190d5334ee) passed [CI run 37](https://github.com/Deagles12/ddm-devtools/actions/runs/48569301366): tests, vet and build on Windows and Linux, plus the race detector on Linux.
+**Verification:** the optimized source revision [`f307c07`](https://github.com/Deagles12/ddm-devtools/commit/f307c077f7a17091e39297c8ec8e0fe43f0e02f1) passed [CI](https://github.com/Deagles12/ddm-devtools/actions/runs/48617352394): Windows/Linux tests, vet and build, plus Linux race detection. See the live CI badge for the current revision.
 
 ## Quick start
 
