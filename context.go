@@ -141,6 +141,9 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 	// Suppress only lines already sent, not entire partially overlapping windows.
 	covered:=map[string]map[int]bool{}
 	sentRefs:=map[string]bool{}
+	base,err:=json.Marshal(out)
+	if err!=nil{return nil,err}
+	rowsBytes:=0
 	for _,h:=range hits {
 		if err:=ctx.Err();err!=nil{return nil,err}
 		row:=obj{"class":h.Class,"file":h.File,"line":h.Line,"score":h.Score}
@@ -164,25 +167,26 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			}
 			if len(lines)>0 { row["source"]=lines }
 		} else { row["source_unavailable"]=true }
-		candidate:=append(results,row)
-		out["results"]=candidate
-		out["truncated"]=true
-		b,err:=json.Marshal(out)
+		comma:=0
+		if len(results)>0 { comma=1 }
+		b,err:=json.Marshal(row)
 		if err!=nil { return nil,err }
-		if len(b)>budget {
+		// Base uses truncated=false, which is one byte longer than true.
+		if len(base)+rowsBytes+comma+len(b)>budget {
 			delete(row,"source")
 			delete(row,"references")
 			row["context_omitted_for_budget"]=true
-			b,err=json.Marshal(out)
+			b,err=json.Marshal(row)
 			if err!=nil { return nil,err }
-			if len(b)>budget { out["results"]=results;break }
+			if len(base)+rowsBytes+comma+len(b)>budget { break }
 		}
+		rowsBytes+=comma+len(b)
 		if _,ok:=row["source"];ok {
 			if covered[h.File]==nil { covered[h.File]=map[int]bool{} }
 			for _,n:=range included { covered[h.File][n]=true }
 		}
 		if _,ok:=row["references"];ok { sentRefs[key]=true }
-		results=candidate
+		results=append(results,row)
 	}
 	out["results"]=results
 	out["truncated"]=total>len(results)

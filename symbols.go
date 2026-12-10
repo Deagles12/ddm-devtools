@@ -92,21 +92,28 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	})
 	rows:=[]obj{}
 	out:=obj{"query":q,"kind":kind,"offset":a.Offset,"results":rows,"total":0,"next_offset":nil,"skipped_files":e.skipped,"note":"Fuzzy results are spelling suggestions, not resolved APIs. Pagination is stable while the index is unchanged."}
-	total:=0
+	// Account for row bytes once rather than re-encoding the entire page
+	// after every candidate. Keep the same 128-byte metadata allowance.
+	base,err:=json.Marshal(out)
+	if err!=nil{return nil,err}
+	total,rowsBytes:=0,0
 	full:=false
-	add:=func(row obj){
+	add:=func(c Class,k symbolKey,m *Method){
 		total++
 		if total<=a.Offset||full{return}
 		if len(rows)>=limit(a.Limit){full=true;return}
-		candidate:=append(rows,row)
-		out["results"]=candidate
-		b,err:=json.Marshal(out)
-		if err!=nil||len(b)+128>budget{
+		row:=obj{"name":c.Name,"kind":k.Kind,"class":c.Name,"file":c.File,"line":c.Line,"match":k.Match,"distance":k.Distance,"modded":c.Modded}
+		if m!=nil { row["name"]=m.Name;row["line"]=m.Line;row["signature"]=m.Signature }
+		comma:=0
+		if len(rows)>0 { comma=1 }
+		b,err:=json.Marshal(row)
+		if err!=nil||len(base)+rowsBytes+comma+len(b)+128>budget{
 			if _,ok:=row["signature"];ok{delete(row,"signature");row["signature_omitted"]=true}
-			b,err=json.Marshal(out)
-			if err!=nil||len(b)+128>budget{out["results"]=rows;full=true;return}
+			b,err=json.Marshal(row)
+			if err!=nil||len(base)+rowsBytes+comma+len(b)+128>budget{full=true;return}
 		}
-		rows=candidate
+		rows=append(rows,row)
+		rowsBytes+=comma+len(b)
 	}
 	for _,k:=range keys{
 		if err:=ctx.Err();err!=nil{return nil,err}
@@ -119,11 +126,10 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 			if a.Class!=""&&!strings.EqualFold(a.Class,c.Name){continue}
 			if c.File==lastFile&&c.Line==lastLine{continue}
 			lastFile,lastLine=c.File,c.Line
-			row:=func(name string,line int)obj{return obj{"name":name,"kind":k.Kind,"class":c.Name,"file":c.File,"line":line,"match":k.Match,"distance":k.Distance,"modded":c.Modded}}
-			if k.Kind=="class"{add(row(c.Name,c.Line));continue}
+			if k.Kind=="class"{add(c,k,nil);continue}
 			for _,m:=range c.Methods{
 				if strings.ToLower(m.Name)!=k.Name{continue}
-				v:=row(m.Name,m.Line);v["signature"]=m.Signature;add(v)
+				add(c,k,&m)
 			}
 		}
 	}

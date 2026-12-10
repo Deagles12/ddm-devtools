@@ -10,6 +10,7 @@
 - Bound leaf operations across simultaneous MCP batches and daemon requests; avoid holding a slot for the batch coordinator.
 - Maintain index counts incrementally instead of traversing every class and reference bucket for statistics.
 - Skip excluded directories before canonical path checks, and retry immediately after detecting a file change during parsing.
+- Account for JSON row sizes incrementally in symbol and context results instead of repeatedly serializing growing result pages; retain final byte-limit checks.
 - Add regression tests for these changes. No MCP tools or public schemas added.
 
 ## 0.4.0-dev (unreleased)
