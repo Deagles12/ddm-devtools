@@ -128,7 +128,7 @@ type diagnosticEvent struct{
 }
 func parseDiagnosticEvents(b []byte,maxEvents int)([]diagnosticEvent,int){
 	events,total,_:=parseDiagnosticEventsContext(context.Background(),b,maxEvents)
-	return events,total,nil
+	return events,total
 }
 func parseDiagnosticEventsContext(ctx context.Context,b []byte,maxEvents int)([]diagnosticEvent,int,error){
 	events:=[]diagnosticEvent{}
@@ -153,7 +153,7 @@ func parseDiagnosticEventsContext(ctx context.Context,b []byte,maxEvents int)([]
 		if m:=logLineRE.FindStringSubmatch(line);m!=nil&&current.sourceLine==0{current.sourceLine,_=strconv.Atoi(m[1])}
 		if m:=logFunctionRE.FindStringSubmatch(line);m!=nil&&current.function==""{current.function=m[1]}
 	}
-	return events,total
+	return events,total,nil
 }
 func pathNameKey(p string)string {
 	p=strings.Trim(slashLower(p),"/")
