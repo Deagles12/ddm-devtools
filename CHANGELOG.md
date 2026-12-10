@@ -2,6 +2,9 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add local `benchmark` CLI with repeated single/parallel scans, metadata reuse, median timings and warm tool response bytes; no inferred LLM savings.
+- Scope decision: no multi-workspace daemon or AgentForge-specific integration.
+
 - Add bounded MCP pending requests, responsive cancellation notifications, cooperative cancellation in context/symbol discovery and Git status, and cancellation-aware daemon HTTP requests. Running non-cooperative operations may finish silently.
 
 - Parse changed source files using up to four bounded workers with stable results; explicitly requested refreshes bypass the automatic freshness window.

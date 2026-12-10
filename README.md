@@ -268,6 +268,7 @@ The CLI returns structured JSON for inspection commands. Each invocation starts 
 
 | Command | Function |
 | :--- | :--- |
+| `benchmark` | Compare local single-worker and parallel scan timings, metadata reuse and warm tool response sizes |
 | `doctor`, `discover`, `--version` | Diagnostics, path discovery and version information |
 | `index` | Refresh the source index |
 | `find-class`, `find-method`, `describe` | Search and inspect declarations |
@@ -406,3 +407,9 @@ The executable is unsigned. The generated SHA-256 manifest checks package consis
 Use `ddm-devtools search-symbols --root <mod> --auto-vanilla --query GetQuantaty --kind method --limit 10 --budget-bytes 4000`. Pass `--offset` equal to `next_offset` for the next page. Offsets remain stable only while the index is unchanged. Verify fuzzy matches before editing.
 
 Changed source files are parsed with up to four workers (bounded by GOMAXPROCS). A file whose size or timestamp changes during parsing is reported as skipped and retried on a later refresh. Explicit refresh requests bypass the automatic five-second freshness window.
+
+### Reproducible local benchmarks
+
+Run `ddm-devtools benchmark --root <mod> --auto-vanilla --trials 5 --query ItemBase`. This command bypasses daemon, persistent cache and metrics; it reports actual per-trial and median scan times, worker count, and warm tool JSON response sizes. It alternates single/parallel ordering, omits a speed ratio when scans differ or files were skipped, and does not flush the OS file cache. It is not an agent benchmark; tool results have different content and response bytes are not token counts.
+
+Project scope remains explicit ordered roots. Multi-workspace daemon and AgentForge-specific integration are excluded from the roadmap.

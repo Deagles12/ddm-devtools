@@ -17,7 +17,8 @@ func TestMCPCancelWhileWorkersBusy(t *testing.T){
 	defer writer.Close()
 	started:=make(chan struct{},4)
 	release:=make(chan struct{})
-	defer close(release)
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func(){close(release)})
 	cancelled:=make(chan struct{},1)
 	output:=&lockedOutput{}
 	done:=make(chan error,1)
@@ -40,7 +41,10 @@ func TestMCPCancelWhileWorkersBusy(t *testing.T){
 	for !strings.Contains(output.String(),"\"id\":6"){if time.Now().After(deadline){t.Fatal("ping blocked")};time.Sleep(time.Millisecond)}
 	if strings.Contains(output.String(),"\"id\":1")||strings.Contains(output.String(),"\"id\":5"){t.Fatal("cancelled response sent")}
 	// Return remaining handlers and let the server finish after EOF.
+	releaseOnce.Do(func(){close(release)})
 	writer.Close()
+	select{case err:=<-done:if err!=nil{t.Fatal(err)};case <-time.After(3*time.Second):t.Fatal("server did not stop")}
+	if strings.Contains(output.String(),"\"id\":1")||strings.Contains(output.String(),"\"id\":5"){t.Fatal("cancelled response sent")}
 }
 type lockedOutput struct{mu sync.Mutex;b strings.Builder}
 func(o *lockedOutput)Write(b []byte)(int,error){o.mu.Lock();defer o.mu.Unlock();return o.b.Write(b)}

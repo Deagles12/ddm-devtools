@@ -1200,7 +1200,7 @@ func (r *rootsFlag) Set(v string) error { *r = append(*r, v); return nil }
 func printJSON(v any)                   { enc := json.NewEncoder(os.Stdout); enc.SetIndent("", "  "); enc.Encode(v) }
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|daemon|mcp|index|get-context|project-map|release-check|validate-changed|impact-analysis|diagnose-log|resolve-callsite|asset-audit|search-symbols|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
+		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|benchmark|discover|ui|daemon|mcp|index|get-context|project-map|release-check|validate-changed|impact-analysis|diagnose-log|resolve-callsite|asset-audit|search-symbols|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
 		return
 	}
 	cmd := os.Args[1]
@@ -1227,6 +1227,7 @@ func main() {
 	argTypes := flags.String("argument-types","","Optional comma-separated argument types (simple types only; MCP supports arrays)")
 	auto := flags.Bool("auto-vanilla", false, "Add discovered vanilla source directories")
 	noCache := flags.Bool("no-cache", false, "Disable persistent cache and metrics")
+	trials := flags.Int("trials", 3, "Benchmark trials (1-10)")
 	flags.Parse(os.Args[2:])
 	// Context and graph discovery include all configured roots by default,
 	// matching the MCP API. Explicit --path still scopes the request.
@@ -1260,6 +1261,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if cmd == "benchmark" {
+		v, err := e.benchmark(*trials, *q)
+		if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
+		printJSON(v)
+		return
 	}
 	e.persist = !*noCache
 	e.loadCache()
