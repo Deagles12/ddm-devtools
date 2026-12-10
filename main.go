@@ -1022,9 +1022,26 @@ func compactResult(v any) (string, error) {
 	return "", fmt.Errorf("result exceeds 32000 bytes (%d); retry with smaller limits or fewer batch jobs", len(b))
 }
 func (e *Engine) mcp() {
-	scanner := bufio.NewScanner(os.Stdin)
+	if err := e.serveMCP(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
+func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 65536), 4<<20)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
+	var writer sync.Mutex
+	var writeErr error
+	send := func(resp obj) error {
+		writer.Lock()
+		defer writer.Unlock()
+		if writeErr == nil { writeErr = enc.Encode(resp) }
+		return writeErr
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	workers := make(chan struct{}, 4)
 	for scanner.Scan() {
 		var req struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -1033,7 +1050,7 @@ func (e *Engine) mcp() {
 			Params  json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			enc.Encode(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}})
+			if err := send(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}}); err != nil { return err }
 			continue
 		}
 		if len(req.ID) == 0 {
@@ -1066,36 +1083,50 @@ func (e *Engine) mcp() {
 		case "prompts/list":
 			resp["result"] = obj{"prompts": []any{}}
 		case "tools/call":
-			var p Job
-			err := json.Unmarshal(req.Params, &p)
-			var a Args
-			if err == nil && len(p.Arguments) > 0 {
-				err = json.Unmarshal(p.Arguments, &a)
-			}
-			var v any
-			if err == nil {
-				v, err = e.dispatch(p.Name, a)
-			}
-			s := ""
-			if err != nil {
-				s = err.Error()
-			} else {
-				s, err = compactResult(v)
-				if err != nil {
-					s = err.Error()
-				}
-			}
-			resp["result"] = obj{"content": []obj{{"type": "text", "text": s}}, "isError": err != nil}
+			// Bound outstanding requests. Each goroutine owns its response and
+			// raw JSON payload; the shared writer prevents interleaved NDJSON.
+			workers <- struct{}{}
+			wg.Add(1)
+			go func(response obj, params json.RawMessage) {
+				defer wg.Done()
+				defer func(){ <-workers }()
+				response["result"] = e.mcpToolResult(params)
+				_ = send(response)
+			}(resp,req.Params)
+			continue
 		default:
 			resp["error"] = obj{"code": -32601, "message": "Method not found"}
 		}
-		if err := enc.Encode(resp); err != nil {
-			return
+		if err := send(resp); err != nil {
+			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	wg.Wait()
+	if err := scanner.Err(); err != nil { return err }
+	writer.Lock()
+	defer writer.Unlock()
+	return writeErr
+}
+
+func (e *Engine) mcpToolResult(params json.RawMessage) obj {
+	var p Job
+	err := json.Unmarshal(params, &p)
+	var a Args
+	if err == nil && len(p.Arguments) > 0 {
+		err = json.Unmarshal(p.Arguments, &a)
 	}
+	var v any
+	if err == nil {
+		v, err = e.dispatch(p.Name, a)
+	}
+	s := ""
+	if err != nil {
+		s = err.Error()
+	} else {
+		s, err = compactResult(v)
+		if err != nil { s = err.Error() }
+	}
+	return obj{"content": []obj{{"type": "text", "text": s}}, "isError": err != nil}
 }
 
 type rootsFlag []string
@@ -1131,6 +1162,13 @@ func main() {
 	auto := flags.Bool("auto-vanilla", false, "Add discovered vanilla source directories")
 	noCache := flags.Bool("no-cache", false, "Disable persistent cache and metrics")
 	flags.Parse(os.Args[2:])
+	// Context and graph discovery include all configured roots by default,
+	// matching the MCP API. Explicit --path still scopes the request.
+	if cmd=="get-context" || cmd=="project-map" || cmd=="impact-analysis" {
+		pathSet:=false
+		flags.Visit(func(f *flag.Flag){if f.Name=="path"{pathSet=true}})
+		if !pathSet{*p=""}
+	}
 	if cmd == "discover" {
 		printJSON(discovery())
 		return

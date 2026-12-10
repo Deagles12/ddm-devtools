@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -270,6 +271,8 @@ type metric struct {
 	OK    bool    `json:"ok"`
 }
 
+var metricWriteMu sync.Mutex
+
 func recordMetric(name string, start time.Time, v any, err error) {
 	d := dataDir()
 	if d == "" || os.Getenv("DDM_NO_METRICS") == "1" {
@@ -291,6 +294,8 @@ func recordMetric(name string, start time.Time, v any, err error) {
 	if os.MkdirAll(p, 0700) != nil {
 		return
 	}
+	metricWriteMu.Lock()
+	defer metricWriteMu.Unlock()
 	f, e := os.OpenFile(filepath.Join(p, fmt.Sprintf("%d.jsonl", os.Getpid())), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if e == nil {
 		defer f.Close()

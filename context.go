@@ -114,10 +114,16 @@ func (e *Engine) getContext(a Args) (obj,error) {
 	// Do not repeat overlapping source windows.
 	type span struct{ from,to int }
 	covered:=map[string][]span{}
+	sentRefs:=map[string]bool{}
 	for _,h:=range hits {
 		row:=obj{"class":h.Class,"file":h.File,"line":h.Line,"score":h.Score}
 		if h.Base!="" { row["base"]=h.Base }
-		if h.Method!="" { row["method"]=h.Method; row["signature"]=h.Signature; row["references"]=refs[strings.ToLower(h.Method)] }
+		key:=strings.ToLower(h.Method)
+		if h.Method!="" {
+			row["method"]=h.Method
+			row["signature"]=h.Signature
+			if !sentRefs[key] { row["references"]=refs[key] }
+		}
 		from,to:=max(1,h.Line-2),h.Line+8
 		overlap:=false
 		for _,s:=range covered[h.File] { if from<=s.to && to>=s.from { overlap=true;break } }
@@ -132,11 +138,13 @@ func (e *Engine) getContext(a Args) (obj,error) {
 		if len(b)>budget {
 			delete(row,"source")
 			delete(row,"references")
+			row["context_omitted_for_budget"]=true
 			b,err=json.Marshal(out)
 			if err!=nil { return nil,err }
 			if len(b)>budget { out["results"]=results;break }
 		}
 		if _,ok:=row["source"];ok { covered[h.File]=append(covered[h.File],span{from,to}) }
+		if _,ok:=row["references"];ok { sentRefs[key]=true }
 		results=candidate
 	}
 	out["results"]=results

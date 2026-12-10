@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 23 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+DDM DevTools exposes 23 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required. Up to four independent tool requests can execute concurrently; JSON-RPC responses are serialized and matched by request ID, not arrival order.
 
 ### Codex and OpenCode
 
@@ -354,7 +354,7 @@ DDM DevTools is an advisory source-inspection toolkit, not an Enforce compiler.
 - **Validation:** XML checks are not schema validation. PBO signature/key checks are based on filenames and presence, not cryptographic verification or matching key identity.
 - **Build and assets:** No PBO extraction, compilation, signing, P3D/PAA parsing, deployment, Workshop publishing or runtime QA is performed by the executable.
 - **Security:** Reads are restricted to configured roots using canonical path checks. There is no arbitrary shell execution tool or external network request from the executable. Git change validation invokes a fixed local read-only Git status command without a shell. This is not an OS security sandbox; avoid untrusted concurrent directory changes and do not index entire drives.
-- **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified.
+- **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified; request cancellation is not implemented.
 - **Performance:** Cache reuse and tool timings are measurable; verified end-to-end agent acceleration and token savings have not been established.
 
 ## Development
