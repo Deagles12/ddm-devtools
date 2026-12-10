@@ -33,6 +33,8 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 		e.shapes=map[string]cachedMethodShape{}
 		e.classLexicon=symbolLexicon{}
 		e.methodLexicon=symbolLexicon{}
+		e.contextPathLexicon=symbolLexicon{}
+		e.contextPathFiles=map[string]map[string]bool{}
 	}
 	count:=func(entry Entry,delta int) {
 		e.classCount+=delta*len(entry.Classes)
@@ -48,6 +50,8 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 		mark(before);mark(after)
 		count(before,-1);count(after,1)
 		filenames[pathNameKey(p)]=true
+		_,present:=next[p]
+		e.syncContextPath(p,present)
 	}
 	for signature,delta:=range signatures {
 		item,ok:=e.shapes[signature]

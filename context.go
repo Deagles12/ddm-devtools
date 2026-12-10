@@ -4,8 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"sort"
+		"sort"
 	"strings"
 	"unicode"
 )
@@ -107,11 +106,9 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		hits[i]=h
 		if len(hits)>maxHits { hits=hits[:maxHits] }
 	}
-	for p, entry:=range e.entries {
-		if err:=ctx.Err();err!=nil{e.mu.RUnlock();return nil,err}
-		if scope!="" && !within(scope,p) { continue }
-		rel,_:=filepath.Rel(e.roots[0],p)
-		rel=strings.ToLower(rel)
+	visitFile:=func(p string,entry Entry) {
+		if scope!="" && !within(scope,p) {return}
+		rel:=e.contextPath(p)
 		for _,c:=range entry.Classes {
 			score:=scoreName(c.Name,rel)
 			add(contextHit{Class:c.Name,File:p,Line:c.Line,Base:c.Base,Score:score})
@@ -120,6 +117,18 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 				if ms==0 { continue }
 				add(contextHit{Class:c.Name,Method:m.Name,Signature:m.Signature,File:p,Line:m.Line,Base:c.Base,Score:ms+score})
 			}
+		}
+	}
+	candidates:=e.contextCandidateFilesLocked(ctx,terms,exact,scope)
+	if candidates==nil {
+		for p,entry:=range e.entries {
+			if ctx.Err()!=nil{break}
+			visitFile(p,entry)
+		}
+	} else {
+		for p:=range candidates {
+			if ctx.Err()!=nil{break}
+			visitFile(p,e.entries[p])
 		}
 	}
 	// Keep exact/lexical evidence first; use remaining capacity for
@@ -221,6 +230,8 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			for i,line:=range source["lines"].([]string) {
 				n:=source["from"].(int)+i
 				if !covered[h.File][n] {
+					// Blank lines carry no code evidence in adaptive mode.
+					if adaptive && strings.TrimSpace(strings.SplitN(line,":",2)[1])=="" {continue}
 					lines=append(lines,line)
 					included=append(included,n)
 				}

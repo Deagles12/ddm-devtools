@@ -1,6 +1,9 @@
 package main
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // Lexicon is an auxiliary index of distinct lowercase symbol names.
 // It is protected by Engine.mu; only the index writer changes postings.
@@ -82,5 +85,27 @@ func (l *symbolLexicon) visitCandidates(ctx context.Context,q string,visit func(
 			if ctx.Err()!=nil{return}
 			add(l.lengths[n])
 		}
+	}
+}
+
+// For literal substring retrieval, every hit contains all the query
+// trigrams; start with the smallest posting and verify the string.
+func (l *symbolLexicon) visitSubstring(ctx context.Context,q string,visit func(string)) {
+	if len(q)<3 {
+		for n:=range l.names {
+			if ctx.Err()!=nil{return}
+			if strings.Contains(n,q){visit(n)}
+		}
+		return
+	}
+	bucket:=l.grams[q[:3]]
+	for i:=1;i+3<=len(q);i++ {
+		next:=l.grams[q[i:i+3]]
+		if len(next)<len(bucket){bucket=next}
+		if len(bucket)==0{return}
+	}
+	for n:=range bucket {
+		if ctx.Err()!=nil{return}
+		if strings.Contains(n,q){visit(n)}
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -119,5 +120,54 @@ func (e *Engine) contextNeighborsLocked(ctx context.Context,seeds []contextHit,s
 		if x.Line!=y.Line{return x.Line<y.Line}
 		return x.Signature<y.Signature
 	})
+	return out
+}
+
+// Index paths using the exact normalization used by the ranker. The
+// index is a conservative filter: a class with a path-only score or a
+// method with a name-only score must still reach the original ranker.
+func (e *Engine) contextPath(p string)string {
+	rel,_:=filepath.Rel(e.roots[0],p)
+	return strings.ToLower(rel)
+}
+func (e *Engine) syncContextPath(p string,present bool) {
+	key:=e.contextPath(p)
+	bucket:=e.contextPathFiles[key]
+	if present {
+		if bucket==nil {
+			bucket=map[string]bool{}
+			e.contextPathFiles[key]=bucket
+			e.contextPathLexicon.sync(key,true)
+		}
+		bucket[p]=true
+		return
+	}
+	delete(bucket,p)
+	if len(bucket)==0 {
+		delete(e.contextPathFiles,key)
+		e.contextPathLexicon.sync(key,false)
+	}
+}
+
+func (e *Engine) contextCandidateFilesLocked(ctx context.Context,terms []string,exact map[string]bool,scope string) map[string]bool {
+	// Two-byte terms can have extremely broad postings. Preserve the
+	// complete old scan for these queries and for very broad matches.
+	for _,term:=range terms {if len(term)<3{return nil}}
+	out:=map[string]bool{}
+	addFile:=func(p string){if scope==""||within(scope,p){out[p]=true}}
+	addClasses:=func(cs []Class){for _,c:=range cs {addFile(c.File)}}
+	for name:=range exact {
+		if ctx.Err()!=nil{return nil}
+		addClasses(e.byName[name]);addClasses(e.methods[name])
+	}
+	for _,term:=range terms {
+		if ctx.Err()!=nil{return nil}
+		e.classLexicon.visitSubstring(ctx,term,func(n string){addClasses(e.byName[n])})
+		e.methodLexicon.visitSubstring(ctx,term,func(n string){addClasses(e.methods[n])})
+		e.contextPathLexicon.visitSubstring(ctx,term,func(n string){
+			for p:=range e.contextPathFiles[n]{addFile(p)}
+		})
+		if len(out)>len(e.entries)/2{return nil}
+	}
 	return out
 }

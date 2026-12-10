@@ -189,6 +189,7 @@ The preflight never claims release readiness without external evidence. Build, c
 - Compatible clients can reuse daemon HTTP connections. MCP accepts up to 64 pending requests, with up to four executing at a time.
 - `get_context` and `search_symbols` use compact adaptive defaults (context 2–12 KiB depending on query breadth and requested limit; symbol search starts at 3 KiB). Explicit budgets of 1,024–28,000 bytes override defaults. Context preserves signatures and prioritizes nearby source before optional references.
 - Bounded in-memory ranking caches reuse repeated context and symbol queries until the source index changes. Source excerpts are always read from the current files, never cached across requests.
+- Trigram postings shortlist names and relative source paths for cold context retrieval; short or broad queries fall back to a complete scan. Bounded lexical call/base neighbors fill unused result slots. Adaptive excerpts respect verified method boundaries and skip blank lines; explicit budgets preserve the original source windows. Neither graph nor slicing is a full compiler/data-flow analysis.
 
 ### Engineering targets (not benchmark results)
 

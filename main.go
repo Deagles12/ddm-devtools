@@ -94,6 +94,8 @@ type Engine struct {
 	contextRanks rankCache[contextRankKey,contextRankResult]
 	symbolRanks rankCache[symbolRankKey,[]symbolKey]
 	classLexicon, methodLexicon symbolLexicon
+	contextPathLexicon symbolLexicon
+	contextPathFiles map[string]map[string]bool
 }
 
 func canonical(p string) (string, error) {

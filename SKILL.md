@@ -7,7 +7,7 @@ description: Inspect local DayZ Enforce Script APIs, references, logs, assets an
 ## Context-efficient workflow
 - Reuse evidence already in the conversation. Do not repeat identical searches or reread unchanged lines. Invalidate evidence for edited files or changed APIs.
 - Known API: `find_class` or `find_method` with exact=true, limit=3–5; use `check_method` for inherited declarations or `check_call` for argument count/type spelling. Read only the relevant source lines.
-- Unknown API or feature: start with `get_context` and precise identifiers. Omit budget/limit for adaptive defaults (2–12 KiB); use 2–4 KiB for small tasks, 4–6 KiB for debugging, 8–12 KiB only for broad analysis. Expand only if evidence is insufficient. Budgets are JSON bytes, not tokens.
+- Unknown API or feature: start with `get_context` and precise identifiers. Omit budget/limit for adaptive defaults (2–12 KiB); use 2–4 KiB for small tasks, 4–6 KiB for debugging, 8–12 KiB only for broad analysis. Expand only if evidence is insufficient. Budgets are JSON bytes, not tokens. Default excerpts stay within verified method boundaries; graph relations are advisory call/base candidates. Read exact source if omitted or more detail is needed.
 - No exact match: `search_symbols` for spelling suggestions (limit=3–6); follow next_offset only when needed. Missing results do not prove an API is invalid.
 - Use `batch` for 2–4 independent small lookups; maximum 16 jobs. Avoid batching dependent steps or duplicating overlapping queries. Use `project_map` only when workspace layout is unknown.
 - Use fastsh for ordinary shell/filesystem work, DDM DevTools for DayZ source intelligence, existing DayZ MCP for unsupported tasks and official DayZ Tools for compilation, signing and runtime QA.
