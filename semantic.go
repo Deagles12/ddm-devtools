@@ -1,6 +1,7 @@
 package main
 
 import (
+ "context"
  "fmt"
  "path/filepath"
  "sort"
@@ -47,13 +48,18 @@ func indexCallTokens(ts []Token,path string,classes []Class) ([]CallRef,bool) {
  return out,false
 }
 
-func (e *Engine) findReferences(q string,n int,path string) (obj,error) {
+func (e *Engine) findReferences(q string,n int,path string)(obj,error) {
+ return e.findReferencesContext(context.Background(),q,n,path)
+}
+func (e *Engine) findReferencesContext(ctx context.Context,q string,n int,path string) (obj,error) {
+ if err:=ctx.Err();err!=nil{return nil,err}
  if !ident(q) {return nil,fmt.Errorf("query must be a method identifier")}
  var scope string
  if path!="" && path!="." {p,err:=e.safe(path);if err!=nil{return nil,err};scope=p}
  e.ensureIndex();e.mu.RLock();defer e.mu.RUnlock();e.lookups.Add(1)
  results:=[]CallRef{};total:=0
  for _,r:=range e.refs[strings.ToLower(q)] {
+  if err:=ctx.Err();err!=nil{return nil,err}
   if scope!=""&&!within(scope,r.File){continue}
   total++;if len(results)<limit(n){results=append(results,r)}
  }
@@ -185,16 +191,29 @@ func (e *Engine) checkCall(cl,q string,argc *int,types []string,n int)(obj,error
 }
 
 func (e *Engine) validateEnforce(path string,n int)(obj,error){
+ return e.validateEnforceContext(context.Background(),path,n)
+}
+func (e *Engine) validateEnforceContext(ctx context.Context,path string,n int)(obj,error){
+ if err:=ctx.Err();err!=nil{return nil,err}
  if path==""{path="."};scope,err:=e.safe(path);if err!=nil{return nil,err}
  e.ensureIndex();e.mu.RLock();defer e.mu.RUnlock();e.lookups.Add(1)
- paths:=[]string{};for p:=range e.entries{if within(scope,p){paths=append(paths,p)}};sort.Strings(paths)
+ paths:=[]string{}
+ if _,ok:=e.entries[scope];ok {paths=append(paths,scope)} else {
+  for p:=range e.entries {
+   if err:=ctx.Err();err!=nil{return nil,err}
+   if within(scope,p){paths=append(paths,p)}
+  }
+  sort.Strings(paths)
+ }
  findings:=[]Finding{};total,checked:=0,0
  add:=func(f Finding){total++;if len(findings)<limit(n){findings=append(findings,f)}}
  for _,p:=range paths{
+  if err:=ctx.Err();err!=nil{return nil,err}
   entry:=e.entries[p]
   for _,f:=range entry.Issues{add(f)}
   for _,c:=range entry.Classes{
    for _,m:=range c.Methods{
+    if err:=ctx.Err();err!=nil{return nil,err}
     s,ok:=e.methodShapeLocked(m);if !ok||!s.Override{continue};checked++
     seeds:=[]string{c.Base};if c.Modded{seeds=append(seeds,c.Name)}
     candidates,incomplete:=e.candidatesLocked(seeds,m.Name,&c)

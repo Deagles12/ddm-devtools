@@ -140,8 +140,11 @@ func (e *Engine) validateChangedContext(ctx context.Context,a Args)(obj,error){
 		rows=append(rows,row)
 		p,err:=e.safe(filepath.Join(root,filepath.FromSlash(f.Path)))
 		if err!=nil{row["status"]="missing_or_outside_root";continue}
-		v,err:=e.validateEnforce(p,5)
-		if err!=nil { row["status"]="not_tested"; continue }
+		v,err:=e.validateEnforceContext(ctx,p,5)
+		if err!=nil {
+			if ctx.Err()!=nil{return nil,ctx.Err()}
+			row["status"]="not_tested";continue
+		}
 		if v["files_checked"]!=1{row["status"]="not_indexed";continue}
 		row["status"]="checked"
 		row["diagnostics"]=v["findings"]

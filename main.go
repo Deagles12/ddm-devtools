@@ -756,7 +756,22 @@ func sourceFromLines(a string, lines []string, from, to int) (obj, error) {
 var issueRE = regexp.MustCompile(`(?i)(\b(error|exception|fatal|warning)\b|can't compile|cannot compile|undefined (function|variable)|null pointer|script error|crash)`)
 var stampRE = regexp.MustCompile(`^\s*(?:\d{4}[-./]\d{2}[-./]\d{2}\s+)?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\s*`)
 
-func (e *Engine) logs(path string, n int) (obj, error) {
+// Iterate lines without allocating a slice proportional to the log size.
+func logLines(s string) func(func(int,string)bool) {
+	return func(yield func(int,string)bool) {
+		for i:=0;;i++ {
+			line,rest,more:=strings.Cut(s,"\n")
+			if !yield(i,line)||!more {return}
+			s=rest
+		}
+	}
+}
+
+func (e *Engine) logs(path string,n int)(obj,error) {
+	return e.logsContext(context.Background(),path,n)
+}
+func (e *Engine) logsContext(ctx context.Context,path string, n int) (obj, error) {
+	if err:=ctx.Err();err!=nil{return nil,err}
 	a, err := e.safe(path)
 	if err != nil {
 		return nil, err
@@ -773,14 +788,16 @@ func (e *Engine) logs(path string, n int) (obj, error) {
 	}
 	groups := map[string]*group{}
 	matches := 0
-	for i, l := range strings.Split(string(b), "\n") {
+	for i, l := range logLines(string(b)) {
+		if err:=ctx.Err();err!=nil{return nil,err}
 		if !issueRE.MatchString(l) {
 			continue
 		}
 		matches++
 		msg := strings.TrimSpace(stampRE.ReplaceAllString(l, ""))
 		if len(msg) > 1000 {
-			msg = string([]rune(msg)[:min(500, len([]rune(msg)))]) + "…"
+			runes:=[]rune(msg)
+			msg = string(runes[:min(500,len(runes))]) + "…"
 		}
 		if g := groups[msg]; g != nil {
 			g.Count++
@@ -1013,9 +1030,9 @@ func (e *Engine) callContext(ctx context.Context, name string, a Args) (result a
 	case "resolve_callsite":
 		return e.resolveCallsite(a)
 	case "impact_analysis":
-		return e.impactAnalysis(a)
+		return e.impactAnalysisContext(ctx,a)
 	case "diagnose_log":
-		return e.diagnoseLog(a)
+		return e.diagnoseLogContext(ctx,a)
 	case "release_check":
 		return e.releaseCheck(a)
 	case "review_diff":
@@ -1027,11 +1044,11 @@ func (e *Engine) callContext(ctx context.Context, name string, a Args) (result a
 	case "project_map":
 		return e.projectMap(a)
 	case "find_references":
-		return e.findReferences(a.Query,a.Limit,a.Path)
+		return e.findReferencesContext(ctx,a.Query,a.Limit,a.Path)
 	case "check_call":
 		return e.checkCall(a.Class,a.Query,a.Argc,a.ArgumentTypes,a.Limit)
 	case "validate_enforce":
-		return e.validateEnforce(a.Path,a.Limit)
+		return e.validateEnforceContext(ctx,a.Path,a.Limit)
 	case "dependencies":
 		return e.dependencies(a.Class, a.Limit)
 	case "check_method":
@@ -1055,7 +1072,7 @@ func (e *Engine) callContext(ctx context.Context, name string, a Args) (result a
 	case "audit_mod":
 		return e.audit(a.Path, a.Limit)
 	case "analyze_logs":
-		return e.logs(a.Path, a.Limit)
+		return e.logsContext(ctx,a.Path,a.Limit)
 	case "batch":
 		if len(a.Jobs) == 0 || len(a.Jobs) > 16 {
 			return nil, errors.New("batch requires 1–16 jobs")

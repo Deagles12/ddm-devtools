@@ -2,6 +2,8 @@
 
 ## Performance and reliability (unreleased)
 
+- Extend cooperative cancellation into reference, override, impact and log analysis. Validate an exact indexed file without scanning every path; iterate logs without allocating a full line slice.
+
 - Shard persistent cache snapshots by source root and path hash; write only dirty shards, migrate legacy snapshots on refresh, retry failed writes, and rebuild corrupt or missing shards from source.
 
 - Cache method shapes by signature with delta-based lifetime management; reuse signature formatting and typed declaration keys.

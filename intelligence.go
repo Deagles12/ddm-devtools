@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -32,6 +33,10 @@ func trimRows(out obj, keys ...string) (obj,error) {
 // Impact is a conservative graph of explicit inheritance and lexical method-name
 // references. A lexical match is not proof of a call to the selected class.
 func (e *Engine) impactAnalysis(a Args)(obj,error){
+	return e.impactAnalysisContext(context.Background(),a)
+}
+func (e *Engine) impactAnalysisContext(ctx context.Context,a Args)(obj,error){
+	if err:=ctx.Err();err!=nil{return nil,err}
 	if !ident(a.Class)||len(a.Class)>256{return nil,fmt.Errorf("class must be an identifier")}
 	if a.Query!=""&&(!ident(a.Query)||len(a.Query)>256){return nil,fmt.Errorf("query must be a method identifier")}
 	var scope string
@@ -55,6 +60,7 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 	seen:=map[string]bool{target:true}
 	graphLimited:=false
 	for i:=0;i<len(queue);i++{
+		if err:=ctx.Err();err!=nil{return nil,err}
 		v:=queue[i]
 		for _,child:=range children(v.key){
 			if seen[child]{continue}
@@ -69,6 +75,7 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 	overrides:=[]obj{}
 	declTotal,refTotal,overrideTotal:=0,0,0
 	for _,v:=range queue{
+		if err:=ctx.Err();err!=nil{return nil,err}
 		for _,c:=range e.byName[v.key]{
 			if scope!=""&&!within(scope,c.File){continue}
 			declTotal++
@@ -85,6 +92,7 @@ func (e *Engine) impactAnalysis(a Args)(obj,error){
 	}
 	if a.Query!=""{
 		for _,ref:=range e.refs[strings.ToLower(a.Query)]{
+			if err:=ctx.Err();err!=nil{return nil,err}
 			if scope!=""&&!within(scope,ref.File){continue}
 			if ref.Symbol!=a.Query{continue}
 			refTotal++
@@ -119,11 +127,16 @@ type diagnosticEvent struct{
 	function string
 }
 func parseDiagnosticEvents(b []byte,maxEvents int)([]diagnosticEvent,int){
+	events,total,_:=parseDiagnosticEventsContext(context.Background(),b,maxEvents)
+	return events,total,nil
+}
+func parseDiagnosticEventsContext(ctx context.Context,b []byte,maxEvents int)([]diagnosticEvent,int,error){
 	events:=[]diagnosticEvent{}
 	total:=0
 	var current *diagnosticEvent
 	// Associate a small following block with the triggering error only.
-	for i,line:=range strings.Split(string(b),"\n"){
+	for i,line:=range logLines(string(b)){
+		if err:=ctx.Err();err!=nil{return nil,0,err}
 		if issueRE.MatchString(line){
 			total++
 			current=nil
@@ -158,12 +171,17 @@ func pathMatchScore(logPath,indexedPath string)int{
 }
 
 func (e *Engine) diagnoseLog(a Args)(obj,error){
+	return e.diagnoseLogContext(context.Background(),a)
+}
+func (e *Engine) diagnoseLogContext(ctx context.Context,a Args)(obj,error){
+	if err:=ctx.Err();err!=nil{return nil,err}
 	if a.Path==""||a.Path=="."{return nil,fmt.Errorf("path to a log file is required")}
 	p,err:=e.safe(a.Path)
 	if err!=nil{return nil,err}
 	b,err:=readBound(p,maxLog)
 	if err!=nil{return nil,err}
-	events,total:=parseDiagnosticEvents(b,min(limit(a.Limit),20))
+	events,total,err:=parseDiagnosticEventsContext(ctx,b,min(limit(a.Limit),20))
+	if err!=nil{return nil,err}
 	e.ensureIndex()
 	e.mu.RLock()
 	e.lookups.Add(1)
@@ -178,6 +196,7 @@ func (e *Engine) diagnoseLog(a Args)(obj,error){
 	e.mu.RUnlock()
 	rows:=[]obj{}
 	for _,event:=range events{
+		if err:=ctx.Err();err!=nil{return nil,err}
 		row:=obj{"log_line":event.line,"message":event.message,"source_status":"no_frame"}
 		if event.function!=""{row["function"]=event.function}
 		if event.file!=""{
@@ -187,6 +206,7 @@ func (e *Engine) diagnoseLog(a Args)(obj,error){
 			matches:=[]string{}
 			count:=0
 			for _,path:=range paths[pathNameKey(event.file)]{
+				if err:=ctx.Err();err!=nil{return nil,err}
 				score:=pathMatchScore(event.file,path)
 				if score==0||score<best{continue}
 				if score>best{best=score;matches=matches[:0];count=0}

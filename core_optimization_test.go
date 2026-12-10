@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"strings"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -48,4 +50,27 @@ func TestSharedShapeLifetime(t *testing.T) {
 	e.invalidate()
 	e.refresh(false)
 	if _,ok:=e.shapes[sig];ok { t.Fatal("unused signature retained") }
+}
+
+func TestLogLineIteratorParity(t *testing.T) {
+	for _,input:=range []string{"","a","a\n","\na\n\n","a\r\nb"} {
+		var got []string
+		for i,line:=range logLines(input) {
+			if i!=len(got){t.Fatal(i)}
+			got=append(got,line)
+		}
+		if !reflect.DeepEqual(got,strings.Split(input,"\n")){t.Fatal(got,input)}
+	}
+}
+
+func TestCancelledAnalysis(t *testing.T) {
+	e,r:=fixture(t)
+	ctx,cancel:=context.WithCancel(context.Background())
+	cancel()
+	if _,err:=e.findReferencesContext(ctx,"EEInit",5,"");err!=context.Canceled{t.Fatal(err)}
+	if _,err:=e.validateEnforceContext(ctx,r,5);err!=context.Canceled{t.Fatal(err)}
+	if _,err:=e.impactAnalysisContext(ctx,Args{Class:"ItemBase"});err!=context.Canceled{t.Fatal(err)}
+	if _,err:=e.diagnoseLogContext(ctx,Args{Path:r});err!=context.Canceled{t.Fatal(err)}
+	if _,err:=e.logsContext(ctx,r,5);err!=context.Canceled{t.Fatal(err)}
+	if _,_,err:=parseDiagnosticEventsContext(ctx,[]byte("ERROR\n"),5);err!=context.Canceled{t.Fatal(err)}
 }
