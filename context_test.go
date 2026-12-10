@@ -66,3 +66,13 @@ func TestDeltaMatchesFullRebuild(t *testing.T) {
 	e.refresh(true)
 	if want:=snapshot();got!=want{t.Fatal("delta and full rebuild differ",got,want)}
 }
+
+func TestContextPrefersExactCompoundIdentifier(t *testing.T) {
+	e,r:=fixture(t)
+	put(t,filepath.Join(r,"a.c"),"class A { void GetItemQuantityExtra() {} }")
+	put(t,filepath.Join(r,"z.c"),"class Z { void GetItemQuantity() {} }")
+	v,err:=e.getContext(Args{Query:"GetItemQuantity",Limit:1,BudgetBytes:4096})
+	if err!=nil{t.Fatal(err)}
+	rows:=v["results"].([]obj)
+	if len(rows)!=1||rows[0]["method"]!="GetItemQuantity"{t.Fatal(v)}
+}

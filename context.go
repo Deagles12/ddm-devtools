@@ -40,8 +40,21 @@ func contextTerms(q string) []string {
 	return out
 }
 
+func contextIdentifiers(q string) map[string]bool {
+	ids:=map[string]bool{}
+	for _,part:=range strings.FieldsFunc(q,func(r rune)bool {
+		return !(r=='_'||r>='a'&&r<='z'||r>='A'&&r<='Z'||r>='0'&&r<='9')
+	}) {
+		if len(part)>1&&ident(part) {ids[strings.ToLower(part)]=true}
+	}
+	return ids
+}
+
 func contextScore(terms []string, name, path string) int {
-	name, path = strings.ToLower(name), strings.ToLower(path)
+	return contextScoreNormalized(terms,strings.ToLower(name),strings.ToLower(path))
+}
+
+func contextScoreNormalized(terms []string, name, path string) int {
 	n := 0
 	for _, term := range terms {
 		if name == term { n += 16 } else if strings.Contains(name,term) { n += 8 } else if strings.Contains(path,term) { n += 2 }
@@ -53,6 +66,13 @@ func (e *Engine) getContext(a Args) (obj,error) { return e.getContextWithContext
 func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 	if len(a.Query) > 2048 { return nil,fmt.Errorf("query exceeds 2048 bytes") }
 	terms := contextTerms(a.Query)
+	exact:=contextIdentifiers(a.Query)
+	scoreName:=func(name,lowerPath string)int {
+		name=strings.ToLower(name)
+		score:=contextScoreNormalized(terms,name,lowerPath)
+		if exact[name] {score+=32}
+		return score
+	}
 	if len(terms)==0 { return nil,fmt.Errorf("query must contain a symbol or search terms") }
 	budget := a.BudgetBytes
 	if budget==0 { budget=12000 }
@@ -88,11 +108,12 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if err:=ctx.Err();err!=nil{e.mu.RUnlock();return nil,err}
 		if scope!="" && !within(scope,p) { continue }
 		rel,_:=filepath.Rel(e.roots[0],p)
+		rel=strings.ToLower(rel)
 		for _,c:=range entry.Classes {
-			score:=contextScore(terms,c.Name,rel)
+			score:=scoreName(c.Name,rel)
 			add(contextHit{Class:c.Name,File:p,Line:c.Line,Base:c.Base,Score:score})
 			for _,m:=range c.Methods {
-				ms:=contextScore(terms,m.Name,"")
+				ms:=scoreName(m.Name,"")
 				if ms==0 { continue }
 				add(contextHit{Class:c.Name,Method:m.Name,Signature:m.Signature,File:p,Line:m.Line,Base:c.Base,Score:ms+score})
 			}
