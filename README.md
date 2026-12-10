@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 17 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+DDM DevTools exposes 19 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
 
 ### Codex and OpenCode
 
@@ -192,6 +192,8 @@ All tools are read-only with respect to project files. Index refreshes and diagn
 
 | Tool | Key arguments | Purpose |
 | :--- | :--- | :--- |
+| `release_check` | `path`, `workshop_id`, `limit` | Static package preflight; unverified external checks remain NOT_TESTED. |
+| `validate_changed` | `path`, `limit` | Run advisory validation on changed Enforce files in an allowed Git working tree. |
 | `get_context` | `query`, `path`, `limit`, `budget_bytes` | Rank matching symbols and return bounded, deduplicated source excerpts and lexical references. |
 | `project_map` | `path`, `limit` | Summarize indexed files, classes and methods by root and module. |
 | `refresh_index` | `force` | Scan source files; force a full reparse if requested. |
@@ -266,6 +268,7 @@ The CLI returns structured JSON for inspection commands. Each invocation starts 
 | `find-class`, `find-method`, `describe` | Search and inspect declarations |
 | `inheritance`, `dependencies`, `check-method` | Inspect class relationships and inherited methods |
 | `find-references`, `check-call`, `validate-enforce` | Advisory reference and signature checks |
+| `release-check`, `validate-changed` | Static release preflight and Git change validation |
 | `get-context`, `project-map` | Ranked context and project inventory |
 | `read`, `audit`, `logs` | Read source, audit a directory or analyze a log file |
 | `mcp`, `daemon`, `ui` | Start the MCP server, shared index daemon or local dashboard |
@@ -343,7 +346,7 @@ DDM DevTools is an advisory source-inspection toolkit, not an Enforce compiler.
 - **Coverage:** Oversized, unreadable and non-UTF-8 source files may be skipped. Reference indexing is capped at 20,000 candidates per file. Missing results are not proof that an API does not exist.
 - **Validation:** XML checks are not schema validation. PBO signature/key checks are based on filenames and presence, not cryptographic verification or matching key identity.
 - **Build and assets:** No PBO extraction, compilation, signing, P3D/PAA parsing, deployment, Workshop publishing or runtime QA is performed by the executable.
-- **Security:** Reads are restricted to configured roots using canonical path checks. There is no arbitrary shell execution tool or external network request from the executable. This is not an OS security sandbox; avoid untrusted concurrent directory changes and do not index entire drives.
+- **Security:** Reads are restricted to configured roots using canonical path checks. There is no arbitrary shell execution tool or external network request from the executable. Git change validation invokes a fixed local read-only Git status command without a shell. This is not an OS security sandbox; avoid untrusted concurrent directory changes and do not index entire drives.
 - **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified.
 - **Performance:** Cache reuse and tool timings are measurable; verified end-to-end agent acceleration and token savings have not been established.
 
