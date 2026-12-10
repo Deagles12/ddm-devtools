@@ -2,6 +2,8 @@
 
 ## 0.5.0-dev - Semantic engine (unreleased)
 
+- Windows daemon now coalesces actual notification paths for 25 ms and reparses only affected scripts. Bounded queues, directory changes, invalid paths, read failures and notification overflow retain full reconciliation; healthy watchers reconcile every 30 seconds, degraded watchers every 5 seconds. Expose full/path refresh counts and retain skip diagnostics from the last full scan.
+
 - Shortlist cold context candidate files through exact symbol buckets and substring trigram postings for class/method names and normalized paths; fall back for short/broad queries. Keep the original ranking and candidate counts. Omit blank lines from adaptive excerpts.
 
 - Collect method regions and bounded lexical call edges during the existing token parse. Expand context with bounded, labeled call/inheritance neighbors without replacing direct matches. Verify live source hashes before applying method-boundary slices to adaptive context requests; explicit byte budgets retain the original excerpt behavior. The version change rebuilds old index snapshots and rejects obsolete daemon connections.

@@ -96,6 +96,8 @@ type Engine struct {
 	classLexicon, methodLexicon symbolLexicon
 	contextPathLexicon symbolLexicon
 	contextPathFiles map[string]map[string]bool
+	watchHealthy bool // protected by mu; only a fully watched daemon enables the longer refresh window
+	pathRefreshes, fullRefreshes int
 }
 
 func canonical(p string) (string, error) {
@@ -424,6 +426,7 @@ type indexScan struct {
 	hits, reads, skipped int
 	problems []string
 	retry bool
+	partial bool
 }
 
 // Previous entry maps are immutable after publication; only the refresh writer
@@ -453,6 +456,7 @@ func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, wor
 				if p != root {
 					if _, er := e.safe(p); er != nil {
 						result.skipped++
+						if len(result.problems)<20 {result.problems=append(result.problems,fmt.Sprintf("%s: %v",p,er))}
 						return filepath.SkipDir
 					}
 				}
@@ -467,6 +471,7 @@ func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, wor
 			a, err := e.safe(p)
 			if err != nil {
 				result.skipped++
+				if len(result.problems)<20 {result.problems=append(result.problems,fmt.Sprintf("%s: %v",p,err))}
 				return nil
 			}
 			if seen[a] {
@@ -474,8 +479,13 @@ func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, wor
 			}
 			seen[a] = true
 			st, err := d.Info()
-			if err != nil || st.Size() > maxFile {
+			if err != nil || !st.Mode().IsRegular() || st.Size() > maxFile {
 				result.skipped++
+				if len(result.problems)<20 {
+					reason:="not a regular source file or exceeds size limit"
+					if err!=nil {reason=err.Error()}
+					result.problems=append(result.problems,fmt.Sprintf("%s: %s",a,reason))
+				}
 				return nil
 			}
 			old, ok := previous[a]
@@ -514,12 +524,19 @@ func (e *Engine) refresh(force bool) obj {
 	return e.refreshWithScan(force, e.scanIndex)
 }
 
-func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) indexScan) obj {
+func (e *Engine) refreshWithScan(force bool,scan func(map[string]Entry,bool)indexScan)obj {
+	return e.refreshWithScanMode(force,false,scan)
+}
+func (e *Engine) refreshWindowLocked() time.Duration {
+	if e.watchHealthy {return 30*time.Second}
+	return 5*time.Second
+}
+func (e *Engine) refreshWithScanMode(force,bypass bool,scan func(map[string]Entry,bool)indexScan)obj {
 	start := time.Now()
 	e.refreshMu.Lock()
 	defer e.refreshMu.Unlock()
 	e.mu.Lock()
-	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
+	if !force && !bypass && !e.last.IsZero() && time.Since(e.last) < e.refreshWindowLocked() {
 		out := e.statsLocked(false, time.Since(start))
 		e.mu.Unlock()
 		return out
@@ -534,7 +551,12 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 	e.mu.Lock()
 	e.hits += result.hits
 	e.reads += result.reads
-	e.skipped, e.problems = result.skipped, result.problems
+	if result.partial {
+		e.pathRefreshes++
+	} else {
+		e.fullRefreshes++
+		e.skipped,e.problems=result.skipped,result.problems
+	}
 	e.entries = next
 	// Keep disk changes separate from a full in-memory bucket rebuild.
 	diskChanged := changed
@@ -577,7 +599,7 @@ func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 	if !e.indexReady {
 		for _, entry := range e.entries { if entry.RefsTruncated { truncated++ } }
 	}
-	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": int(e.lookups.Load()), "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": int(e.lookups.Load()), "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; watched daemon reconciles every 30s, otherwise 5s metadata refresh", "watch_healthy":e.watchHealthy,"path_refreshes":e.pathRefreshes,"full_refreshes":e.fullRefreshes, "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
 func limit(n int) int {
 	if n <= 0 {
@@ -590,7 +612,7 @@ func limit(n int) int {
 }
 func (e *Engine) ensureIndex() {
 	e.mu.RLock()
-	fresh := (!e.last.IsZero() && time.Since(e.last) < 5*time.Second) || (e.refreshing && e.indexReady)
+	fresh := (!e.last.IsZero() && time.Since(e.last) < e.refreshWindowLocked()) || (e.refreshing && e.indexReady)
 	e.mu.RUnlock()
 	if !fresh {
 		e.refresh(false)

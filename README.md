@@ -319,7 +319,7 @@ Several clients using the same ordered, resolved source roots can share a live i
 & $exe daemon --root $root --auto-vanilla
 ```
 
-Keep the terminal open. Matching clients automatically use the authenticated loopback daemon; otherwise they can use the local engine. Windows directory notifications are debounced, with periodic scanning as a fallback. Stop the daemon with Ctrl+C and restart it after upgrades.
+Keep the terminal open. Matching clients automatically use the authenticated loopback daemon; otherwise they can use the local engine. Windows directory notifications are coalesced for 25 ms and refresh only changed script paths; directory changes, unreadable paths and notification overflow trigger full reconciliation. A healthy watcher reconciles every 30 seconds independently of edit activity; unavailable or failed watchers use 5-second polling. Start the optional daemon to benefit; standalone clients still use metadata polling. Stop the daemon with Ctrl+C and restart it after upgrades.
 
 A refresh still scans filesystem metadata; it does not infer all changes from file events alone. After editing source, explicitly await `refresh_index` before validating. `index_stats.refresh_in_progress` reports active scanning. The cache uses file size and modification time; force a reparse if these are unreliable.
 

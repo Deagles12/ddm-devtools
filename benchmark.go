@@ -90,7 +90,7 @@ func(e *Engine)benchmark(trials int,query string)(obj,error){
 		}
 		warm=obj{"query":query,"exact_class_lookup_median_ms":benchmarkMedian(findTimes),"exact_class_lookup_response_bytes":findBytes,"context_median_ms":benchmarkMedian(contextTimes),"context_response_bytes":contextBytes,"note":"Different tool outputs; not equivalent-task or token savings comparisons."}
 	}
-	index:=obj{"single_worker_ms":single,"parallel_ms":parallel,"unchanged_metadata_scan_ms":unchanged,"single_worker_median_ms":benchmarkMedian(single),"parallel_median_ms":benchmarkMedian(parallel),"unchanged_median_ms":benchmarkMedian(unchanged),"parallel_workers":workers,"comparable":comparable}
+	index:=obj{"single_worker_ms":single,"parallel_ms":parallel,"unchanged_metadata_scan_ms":unchanged,"single_worker_median_ms":benchmarkMedian(single),"parallel_median_ms":benchmarkMedian(parallel),"unchanged_median_ms":benchmarkMedian(unchanged),"parallel_workers":workers,"comparable":comparable,"skipped_files":skipped,"scan_problems":baseline.problems}
 	if comparable&&files>0&&benchmarkMedian(parallel)>0{index["single_to_parallel_ratio"]=benchmarkMedian(single)/benchmarkMedian(parallel)}
 	return obj{"version":version,"os":runtime.GOOS,"trials":trials,"roots":fresh.roots,"files":files,"skipped_files":skipped,"index_scan":index,"warm_tools":warm,"note":"Local timings only. Full scans include source IO, lexing and parsing; exclude bucket publication and disk-cache writes. OS file cache is not flushed. No LLM latency, tokens, task quality or agent comparison measured."},nil
 }

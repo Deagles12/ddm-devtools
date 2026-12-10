@@ -11,7 +11,7 @@ description: Inspect local DayZ Enforce Script APIs, references, logs, assets an
 - No exact match: `search_symbols` for spelling suggestions (limit=3–6); follow next_offset only when needed. Missing results do not prove an API is invalid.
 - Use `batch` for 2–4 independent small lookups; maximum 16 jobs. Avoid batching dependent steps or duplicating overlapping queries. Use `project_map` only when workspace layout is unknown.
 - Use fastsh for ordinary shell/filesystem work, DDM DevTools for DayZ source intelligence, existing DayZ MCP for unsupported tasks and official DayZ Tools for compilation, signing and runtime QA.
-- After edits, await `refresh_index` once per edit batch before relying on new symbols or validating. Force only when needed; concurrent queries can use the last published index. Check `index_stats` when freshness/coverage is uncertain. A matching daemon shares an index; restart it after upgrades.
+- After edits, await `refresh_index` once per edit batch before relying on new symbols or validating. Force only when needed; concurrent queries can use the last published index. Check `index_stats` when freshness/coverage is uncertain. A matching daemon shares an index and refreshes changed paths on Windows; restart it after upgrades.
 - Stay within configured roots; never bypass permissions or expand roots automatically. Ask the user to configure official vanilla sources if absent.
 
 ## Choose the right evidence

@@ -2,4 +2,4 @@
 
 package main
 
-func startRootWatchers(_ []string,_ chan<- struct{})string{return "periodic metadata polling"}
+func startRootWatchers(_ []string,_ *watchQueue)(string,bool){return "periodic metadata polling",false}

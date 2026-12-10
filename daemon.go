@@ -92,17 +92,25 @@ func (e *Engine) daemonHandler(address,token string)http.Handler{
 func (e *Engine) invalidate(){
  e.mu.Lock();e.last=time.Time{};e.generation++;e.mu.Unlock()
 }
-func (e *Engine) watchIndex(ctx context.Context,events <-chan struct{},fallback time.Duration){
+func (e *Engine) watchIndex(ctx context.Context,events *watchQueue,fallback time.Duration){
  timer:=time.NewTicker(fallback);defer timer.Stop()
+ lastFull:=time.Now()
+ full:=func(){e.invalidate();e.refresh(false);lastFull=time.Now()}
  for{
   select{
   case <-ctx.Done():return
-  case <-events:
-   // Debounce editor save bursts. Only changed metadata is reparsed.
-   select{case <-time.After(250*time.Millisecond):case <-ctx.Done():return}
-   for draining:=true;draining;{select{case <-events:default:draining=false}}
-   e.invalidate();e.refresh(false)
-  case <-timer.C:e.refresh(false)
+  case <-events.wake:
+   // Coalesce a short burst, including atomic editor saves.
+   select{case <-time.After(25*time.Millisecond):case <-ctx.Done():return}
+   batch:=events.take()
+   if batch.degraded {e.mu.Lock();e.watchHealthy=false;e.mu.Unlock()}
+   if batch.full {full();continue}
+   if len(batch.paths)>0 {e.refreshPaths(batch.paths)}
+  case <-timer.C:
+   e.mu.RLock();window:=e.refreshWindowLocked();e.mu.RUnlock()
+   // Independent of the last partial refresh. Frequent edits cannot
+   // postpone reconciliation forever.
+   if time.Since(lastFull)>=window {full()}
   }
  }
 }
@@ -119,8 +127,9 @@ func (e *Engine) serveDaemon()error{
  _,err=f.Write(b);closeErr:=f.Close();if err!=nil{return err};if closeErr!=nil{return closeErr}
  if err=os.Rename(f.Name(),file);err!=nil{return err};defer os.Remove(file)
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
- events:=make(chan struct{},1)
- mode:=startRootWatchers(e.roots,events)
+ events:=newWatchQueue()
+ mode,healthy:=startRootWatchers(e.roots,events)
+ e.mu.Lock();e.watchHealthy=healthy;e.mu.Unlock()
  e.refresh(false)
  go e.watchIndex(ctx,events,5*time.Second)
  fmt.Fprintf(os.Stderr,"DDM DevTools %s shared daemon: %s (watcher: %s; Ctrl+C to stop)\n",version,address,mode)
