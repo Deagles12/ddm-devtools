@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 22 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+DDM DevTools exposes 23 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
 
 ### Codex and OpenCode
 
@@ -192,6 +192,7 @@ All tools are read-only with respect to project files. Index refreshes and diagn
 
 | Tool | Key arguments | Purpose |
 | :--- | :--- | :--- |
+| `asset_audit` | `path`, `prefix`, `limit` | Check local quoted asset references using an explicit virtual PBO prefix; external paths remain unverified. |
 | `resolve_callsite` | `path`, `from`, `query`, `limit` | Inspect calls on a source line and infer simple receiver candidates. |
 | `impact_analysis` | `class`, `query`, `path`, `limit` | Trace explicit descendants and lexical method-reference candidates. |
 | `diagnose_log` | `path`, `limit` | Match error frames to indexed source paths and snippets; flag ambiguous files. |
@@ -271,6 +272,7 @@ The CLI returns structured JSON for inspection commands. Each invocation starts 
 | `find-class`, `find-method`, `describe` | Search and inspect declarations |
 | `inheritance`, `dependencies`, `check-method` | Inspect class relationships and inherited methods |
 | `find-references`, `check-call`, `validate-enforce` | Advisory reference and signature checks |
+| `asset-audit` | Audit quoted asset paths against a local source tree and virtual prefix |
 | `resolve-callsite` | Inspect receiver candidates and method signatures on a source line |
 | `impact-analysis`, `diagnose-log` | Advisory change impact and source-correlated error diagnosis |
 | `release-check`, `validate-changed` | Static release preflight and Git change validation |

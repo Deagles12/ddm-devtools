@@ -2,6 +2,7 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add `asset_audit` for quoted local asset paths with explicit PBO prefix, external-reference distinction and case-collision diagnostics.
 - Add `resolve_callsite` for simple receiver-type candidates and indexed method signatures; unsupported cases remain unresolved.
 - Add `impact_analysis` for transitive explicit inheritance and lexical method references; add `diagnose_log` for bounded source correlation with ambiguity reporting.
 - Add `validate_changed` (fixed read-only Git status) and static `release_check`; external release evidence remains mandatory.

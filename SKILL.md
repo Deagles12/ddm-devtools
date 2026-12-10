@@ -37,3 +37,5 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 - Before changing a class API, use `impact_analysis` with the exact class and method names; inspect lexical reference candidates instead of treating them as resolved calls. For runtime errors, use `diagnose_log` on an allowed log file, check source-revision alignment and verify ambiguous paths. A matched frame is not proof of a root cause.
 
 - Use `resolve_callsite` with the source file and `from` line when a call's receiver type is uncertain. Treat inferred types as candidates and verify the actual declarations, especially for modded classes and unsupported expressions.
+
+- Use `asset_audit` on the actual source directory of an addon with its explicitly known virtual PBO prefix (not a guessed prefix). External paths are not verified; use official DayZ tools for binary asset and runtime checks.
