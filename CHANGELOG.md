@@ -2,6 +2,8 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Parse changed source files using up to four bounded workers with stable results; explicitly requested refreshes bypass the automatic freshness window.
+
 - Separate refresh writer from the query mutex; keep the last published index readable during scans and cache writes, preserve watcher invalidations, and report refresh activity.
 
 - Add ranked fuzzy `search_symbols` with class/path filters, pagination and bounded JSON pages.

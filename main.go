@@ -390,8 +390,13 @@ type indexScan struct {
 // Previous entry maps are immutable after publication; only the refresh writer
 // creates new maps. Filesystem IO and parsing do not hold Engine.mu.
 func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
+	return e.scanIndexWithWorkers(previous, force, min(4, runtime.GOMAXPROCS(0)))
+}
+
+func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, workers int) indexScan {
 	result := indexScan{next: map[string]Entry{}, changed: map[string]bool{}}
 	next, changed := result.next, result.changed
+	jobs := []indexParseJob{}
 	seen := map[string]bool{}
 	for _, root := range e.roots {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -417,7 +422,7 @@ func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
 			if d.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(p), ".c") {
 				return nil
 			}
-			if len(next) >= maxFiles {
+			if len(next)+len(jobs) >= maxFiles {
 				return errors.New("index file limit reached")
 			}
 			a, err := e.safe(p)
@@ -440,17 +445,7 @@ func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
 				next[a] = old
 				return nil
 			}
-			b, err := readBound(a, maxFile)
-			if err != nil || !utf8.Valid(b) {
-				result.skipped++
-				return nil
-			}
-			tokens, lexIssues := lex(string(b))
-			cls, issues := parseTokens(tokens, lexIssues, a, root)
-			refs, truncated := indexCallTokens(tokens, a, cls)
-			changed[a] = true
-			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
-			result.reads++
+			jobs = append(jobs, indexParseJob{path:a,root:root,size:st.Size(),mod:st.ModTime()})
 			return nil
 		})
 		if err != nil {
@@ -458,6 +453,17 @@ func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
 		}
 	}
 
+	parsed := e.parseIndexJobs(jobs, workers)
+	for i, item := range parsed {
+		if !item.ok {
+			result.skipped++
+			if len(result.problems)<20 { result.problems=append(result.problems,item.problem) }
+			continue
+		}
+		p := jobs[i].path
+		next[p], changed[p] = item.entry, true
+		result.reads++
+	}
 	for p := range previous {
 		if _, ok := next[p]; !ok { changed[p] = true }
 	}
@@ -988,6 +994,8 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 	case "check_method":
 		return e.checkMethod(a.Query, a.Class)
 	case "refresh_index":
+		// Explicit refresh must not reuse the automatic freshness window.
+		e.invalidate()
 		return e.refresh(a.Force), nil
 	case "index_stats":
 		return e.stats(), nil

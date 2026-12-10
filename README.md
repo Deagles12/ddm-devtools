@@ -404,3 +404,5 @@ The executable is unsigned. The generated SHA-256 manifest checks package consis
 ### Searching imperfect API names
 
 Use `ddm-devtools search-symbols --root <mod> --auto-vanilla --query GetQuantaty --kind method --limit 10 --budget-bytes 4000`. Pass `--offset` equal to `next_offset` for the next page. Offsets remain stable only while the index is unchanged. Verify fuzzy matches before editing.
+
+Changed source files are parsed with up to four workers (bounded by GOMAXPROCS). A file whose size or timestamp changes during parsing is reported as skipped and retried on a later refresh. Explicit refresh requests bypass the automatic five-second freshness window.
