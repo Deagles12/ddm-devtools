@@ -139,55 +139,106 @@ func (e *Engine) cachePath() string {
 	h := sha256.Sum256([]byte(strings.Join(e.roots, "\x00")))
 	return filepath.Join(dataDir(), "cache", hex.EncodeToString(h[:16])+".json")
 }
-func (e *Engine) loadCache() {
-	p := e.cachePath()
-	if p == "" {
-		return
+// Keep independent root/hash shards so a small mod edit does not rewrite the
+// vanilla index. The cache is disposable; the filesystem remains authoritative.
+func (e *Engine) cacheShardKey(path string) string {
+	for i,root:=range e.roots {
+		if within(root,path) {
+			h:=sha256.Sum256([]byte(path))
+			return fmt.Sprintf("%d-%x.json",i,h[0]&15)
+		}
 	}
-	b, err := readBound(p, 128<<20)
-	if err != nil {
-		return
-	}
+	return ""
+}
+
+func (e *Engine) readDiskIndex(p,shard string) bool {
+	b,err:=readBound(p,128<<20)
+	if err!=nil{return false}
 	var x diskIndex
-	if json.Unmarshal(b, &x) != nil || x.Version != version || strings.Join(x.Roots, "\x00") != strings.Join(e.roots, "\x00") || len(x.Entries) > maxFiles {
+	if json.Unmarshal(b,&x)!=nil||x.Version!=version||strings.Join(x.Roots,"\x00")!=strings.Join(e.roots,"\x00")||len(x.Entries)>maxFiles{return false}
+	for path,ent:=range x.Entries {
+		if len(e.entries)>=maxFiles { break }
+		if shard!=""&&e.cacheShardKey(path)!=shard { continue }
+		a,err:=e.safe(path)
+		if err!=nil||a!=path {continue}
+		valid:=true
+		for _,c:=range ent.Classes {
+			if c.File!=path||!within(c.Root,path){valid=false;break}
+		}
+		for _,ref:=range ent.Refs {if ref.File!=path{valid=false;break}}
+		if valid {
+			if _,ok:=e.entries[path];!ok {e.diskLoaded++}
+			e.entries[path]=ent
+		}
+	}
+	return true
+}
+
+func (e *Engine) loadCache() {
+	p:=e.cachePath()
+	if p=="" {return}
+	// Try the sharded format first. A partially written or corrupt cache is
+	// safe: normal indexing reparses missing entries from source.
+	dir:=p+".parts"
+	items,err:=os.ReadDir(dir)
+	if err==nil {
+		allowed:=map[string]bool{}
+		for i:=range e.roots {for j:=0;j<16;j++ {allowed[fmt.Sprintf("%d-%x.json",i,j)]=true}}
+		for _,item:=range items {
+			if !item.IsDir()&&allowed[item.Name()] {e.readDiskIndex(filepath.Join(dir,item.Name()),item.Name())}
+		}
 		return
 	}
-	for path, ent := range x.Entries {
-		a, err := e.safe(path)
-		if err != nil || a != path {
+	// Migrate the old single-file snapshot on the next successful refresh.
+	e.cacheMigration=e.readDiskIndex(p,"")
+}
+
+// Each shard is replaced separately using a temporary file in the same
+// directory. Concurrent processes can publish independently; every load still
+// validates source metadata. Failed shards stay dirty for the next refresh.
+func writeDiskIndex(p string,x diskIndex) error {
+	b,err:=json.Marshal(x)
+	if err!=nil{return err}
+	if len(b)>128<<20{return fmt.Errorf("index cache shard exceeds 128 MiB")}
+	if err=os.MkdirAll(filepath.Dir(p),0700);err!=nil{return err}
+	f,err:=os.CreateTemp(filepath.Dir(p),"index-*.tmp")
+	if err!=nil{return err}
+	defer os.Remove(f.Name())
+	_,err=f.Write(b)
+	ce:=f.Close()
+	if err!=nil{return err}
+	if ce!=nil{return ce}
+	return os.Rename(f.Name(),p)
+}
+
+func (e *Engine) saveCacheSnapshot(entries map[string]Entry,changed map[string]bool,force bool) error {
+	p:=e.cachePath()
+	if p==""{return nil}
+	if e.cacheDirty==nil {e.cacheDirty=map[string]bool{}}
+	for path:=range changed {if key:=e.cacheShardKey(path);key!=""{e.cacheDirty[key]=true}}
+	if force||e.cacheMigration {
+		for path:=range entries {if key:=e.cacheShardKey(path);key!=""{e.cacheDirty[key]=true}}
+	}
+	if len(e.cacheDirty)==0 {e.cacheMigration=false;return nil}
+	parts:=make(map[string]map[string]Entry,len(e.cacheDirty))
+	for key:=range e.cacheDirty {parts[key]=map[string]Entry{}}
+	for path,entry:=range entries {
+		if part:=parts[e.cacheShardKey(path)];part!=nil {part[path]=entry}
+	}
+	keys:=make([]string,0,len(parts))
+	for key:=range parts{keys=append(keys,key)}
+	sort.Strings(keys)
+	var first error
+	for _,key:=range keys {
+		err:=writeDiskIndex(filepath.Join(p+".parts",key),diskIndex{version,e.roots,parts[key]})
+		if err!=nil {
+			if first==nil {first=err}
 			continue
 		}
-		valid := true
-		for _, c := range ent.Classes {
-			if c.File != path || !within(c.Root, path) {
-				valid = false
-				break
-			}
-		}
-		for _, ref := range ent.Refs { if ref.File != path { valid = false; break } }
-		if valid {
-			e.entries[path] = ent
-			e.diskLoaded++
-		}
+		delete(e.cacheDirty,key)
 	}
-}
-// Save the published immutable entry map without holding the query mutex.
-// The refresh writer serializes snapshot writes within this process.
-func (e *Engine) saveCacheSnapshot(entries map[string]Entry) error {
-	p := e.cachePath()
-	if p == "" { return nil }
-	b, err := json.Marshal(diskIndex{version, e.roots, entries})
-	if err != nil { return err }
-	if len(b) > 128<<20 { return fmt.Errorf("index cache exceeds 128 MiB") }
-	if err = os.MkdirAll(filepath.Dir(p), 0700); err != nil { return err }
-	f, err := os.CreateTemp(filepath.Dir(p), "index-*.tmp")
-	if err != nil { return err }
-	defer os.Remove(f.Name())
-	_, err = f.Write(b)
-	ce := f.Close()
-	if err != nil { return err }
-	if ce != nil { return ce }
-	return os.Rename(f.Name(), p)
+	if first==nil {e.cacheMigration=false}
+	return first
 }
 
 func (e *Engine) dependencies(q string, n int) (obj, error) {

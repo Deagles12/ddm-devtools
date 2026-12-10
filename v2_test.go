@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"path/filepath"
 	"testing"
 	"time"
@@ -85,4 +86,62 @@ func TestMetrics(t *testing.T) {
 	if v["calls"] != 1 || v["response_bytes"] != 7 {
 		t.Fatal(v)
 	}
+}
+
+func TestCacheShardsPreserveUnchangedRoot(t *testing.T) {
+	mod,vanilla:=t.TempDir(),t.TempDir()
+	t.Setenv("DDM_DEVTOOLS_HOME",t.TempDir())
+	a,b:=filepath.Join(mod,"a.c"),filepath.Join(vanilla,"b.c")
+	put(t,a,"class Mod {}")
+	put(t,b,"class Vanilla {}")
+	e,err:=newEngine([]string{mod,vanilla})
+	if err!=nil {t.Fatal(err)}
+	e.persist=true
+	e.refresh(false)
+	a,err=canonical(a);if err!=nil{t.Fatal(err)}
+	b,err=canonical(b);if err!=nil{t.Fatal(err)}
+	shardA,shardB:=e.cacheShardKey(a),e.cacheShardKey(b)
+	if shardA==shardB {t.Fatal("roots share a shard")}
+	pathB:=filepath.Join(e.cachePath()+".parts",shardB)
+	stamp:=time.Unix(1000000000,0)
+	if err=os.Chtimes(pathB,stamp,stamp);err!=nil{t.Fatal(err)}
+	before,err:=os.Stat(pathB);if err!=nil{t.Fatal(err)}
+	put(t,a,"class ModChanged { void NewMethod() {} }")
+	e.invalidate()
+	s:=e.refresh(false)
+	if s["cache_error"]!=""{t.Fatal(s)}
+	after,err:=os.Stat(pathB)
+	if err!=nil||!after.ModTime().Equal(before.ModTime()){t.Fatal("unchanged shard rewritten",err)}
+	f,err:=newEngine([]string{mod,vanilla});if err!=nil{t.Fatal(err)}
+	f.persist=true
+	f.loadCache()
+	if s:=f.refresh(false);s["disk_entries_loaded"]!=2||s["files_parsed"]!=0{t.Fatal(s)}
+	if err=os.Remove(a);err!=nil{t.Fatal(err)}
+	f.invalidate()
+	f.refresh(false)
+	g,err:=newEngine([]string{mod,vanilla});if err!=nil{t.Fatal(err)}
+	g.persist=true
+	g.loadCache()
+	if len(g.entries)!=1{t.Fatal(g.entries)}
+}
+
+func TestLegacyCacheMigrationAndCorruptShard(t *testing.T) {
+	e,r:=fixture(t)
+	t.Setenv("DDM_DEVTOOLS_HOME",t.TempDir())
+	e.refresh(false)
+	e.persist=true
+	if err:=writeDiskIndex(e.cachePath(),diskIndex{version,e.roots,e.entries});err!=nil{t.Fatal(err)}
+	f,err:=newEngine([]string{r});if err!=nil{t.Fatal(err)}
+	f.persist=true
+	f.loadCache()
+	if !f.cacheMigration||len(f.entries)!=1{t.Fatal("legacy cache not loaded")}
+	if s:=f.refresh(false);s["files_parsed"]!=0||s["cache_error"]!=""{t.Fatal(s)}
+	dir:=f.cachePath()+".parts"
+	items,err:=os.ReadDir(dir);if err!=nil||len(items)!=1{t.Fatal(items,err)}
+	p:=filepath.Join(dir,items[0].Name())
+	put(t,p,strings.Repeat("corrupt",10))
+	g,err:=newEngine([]string{r});if err!=nil{t.Fatal(err)}
+	g.persist=true
+	g.loadCache()
+	if s:=g.refresh(false);s["files_parsed"]!=1||s["cache_error"]!=""{t.Fatal(s)}
 }

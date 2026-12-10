@@ -86,6 +86,8 @@ type Engine struct {
 	persist              bool
 	diskLoaded           int
 	cacheError           string
+	cacheDirty map[string]bool // refresh writer owns pending disk writes
+	cacheMigration bool
 }
 
 func canonical(p string) (string, error) {
@@ -508,7 +510,9 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 	e.reads += result.reads
 	e.skipped, e.problems = result.skipped, result.problems
 	e.entries = next
-	save := e.persist && (force || len(changed) > 0)
+	// Keep disk changes separate from a full in-memory bucket rebuild.
+	diskChanged := changed
+	save := e.persist && (force || len(diskChanged) > 0 || len(e.cacheDirty)>0 || e.cacheMigration)
 	if !e.indexReady || force {
 		e.byName = map[string][]Class{}
 		e.methods = map[string][]Class{}
@@ -529,7 +533,7 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 	e.mu.Unlock()
 
 	if save {
-		err := e.saveCacheSnapshot(next)
+		err := e.saveCacheSnapshot(next,diskChanged,force)
 		e.mu.Lock()
 		e.cacheError = ""
 		if err != nil { e.cacheError = err.Error() }

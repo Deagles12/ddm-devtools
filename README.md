@@ -183,7 +183,7 @@ The preflight never claims release readiness without external evidence. Build, c
 ### Architectural improvements
 
 - A single lexer pass supplies both declaration and reference indexing.
-- Unchanged files reuse cached entries. Changed and removed files update affected lookup buckets instead of rebuilding every bucket.
+- Unchanged files reuse cached entries. Changed and removed files update affected lookup buckets instead of rebuilding every bucket. Persistent snapshots use independent root/hash shards; only affected shards are rewritten.
 - Filesystem scans, parsing and cache writes run outside the query mutex. Up to four bounded parsing workers process changed files.
 - Concurrent readers can use the last published index during a refresh. Explicit refreshes bypass the five-second automatic freshness window.
 - Compatible clients can reuse daemon HTTP connections. MCP accepts up to 64 pending requests, with up to four executing at a time.
@@ -335,7 +335,7 @@ Open the printed loopback URL to inspect tool calls, errors, response bytes and 
 | Setting | Purpose |
 | --- | --- |
 | `%LOCALAPPDATA%\ddm-devtools` | Default Windows runtime directory |
-| `cache\` | Versioned source index snapshots |
+| `cache\` | Versioned, sharded source index snapshots |
 | `metrics\` | Bounded per-process metrics |
 | `daemon\` | Local endpoint and authentication information |
 | `DDM_DEVTOOLS_HOME` | Override runtime directory |

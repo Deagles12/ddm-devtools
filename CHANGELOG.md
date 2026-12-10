@@ -2,6 +2,8 @@
 
 ## Performance and reliability (unreleased)
 
+- Shard persistent cache snapshots by source root and path hash; write only dirty shards, migrate legacy snapshots on refresh, retry failed writes, and rebuild corrupt or missing shards from source.
+
 - Cache method shapes by signature with delta-based lifetime management; reuse signature formatting and typed declaration keys.
 - Maintain reverse inheritance and filename indexes incrementally for impact, dependency and log analysis. Preserve existing result ordering and ambiguity checks.
 - Avoid whole-index scans for unscoped reference truncation counters.
