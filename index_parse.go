@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"sync"
@@ -27,7 +28,9 @@ func (e *Engine) parseIndexJob(job indexParseJob) indexParseResult {
 	b,err:=readBound(p,maxFile)
 	if err!=nil||!utf8.Valid(b){return fail("unreadable, oversized or non-UTF-8 source")}
 	tokens,issues:=lex(string(b))
-	classes,issues:=parseTokens(tokens,issues,p,job.root)
+	var regions []methodRegion
+	classes,issues:=parseTokensWithRegions(tokens,issues,p,job.root,&regions)
+	if len(issues)>0 {regions=nil} // Do not graph/slice malformed source.
 	refs,truncated:=indexCallTokens(tokens,p,classes)
 	st,err:=os.Stat(p)
 	if err!=nil||st.Size()!=job.size||!st.ModTime().Equal(job.mod){
@@ -35,7 +38,7 @@ func (e *Engine) parseIndexJob(job indexParseJob) indexParseResult {
 		result.retry=true
 		return result
 	}
-	return indexParseResult{ok:true,entry:Entry{Size:job.size,Mod:job.mod,Classes:classes,Issues:issues,Refs:refs,RefsTruncated:truncated}}
+	return indexParseResult{ok:true,entry:Entry{Size:job.size,Mod:job.mod,Classes:classes,Issues:issues,Refs:refs,RefsTruncated:truncated,Regions:regions,SourceHash:fmt.Sprintf("%x",sha256.Sum256(b))}}
 }
 
 // Workers own separate slots; only the refresh writer publishes entries.

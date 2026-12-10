@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -22,7 +23,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.4.0-dev"
+const version = "0.5.0-dev"
 const maxFile = 8 << 20
 const maxLog = 32 << 20
 const maxFiles = 100000
@@ -61,6 +62,8 @@ type Entry struct {
 	Issues  []Finding
 	Refs []CallRef
 	RefsTruncated bool
+	Regions []methodRegion `json:",omitempty"`
+	SourceHash string `json:",omitempty"`
 }
 type Engine struct {
 	mu                   sync.RWMutex
@@ -296,7 +299,10 @@ func signature(t []Token) string {
 	}
 	return s
 }
-func parseMethods(t []Token, start, end int) []Method {
+func parseMethods(t []Token,start,end int) []Method {
+	return parseMethodsWithRegions(t,start,end,"",nil)
+}
+func parseMethodsWithRegions(t []Token,start,end int,class string,regions *[]methodRegion) []Method {
 	var out []Method
 	seg := start
 	for i := start; i < end; i++ {
@@ -330,7 +336,19 @@ func parseMethods(t []Token, start, end int) []Method {
 					if i >= 2 && t[i-2].S == "~" {
 						n = "~" + n
 					}
-					out = append(out, Method{n, signature(t[seg : j+1]), t[i-1].Line})
+					m:=Method{n, signature(t[seg : j+1]), t[i-1].Line}
+					out = append(out,m)
+					if regions!=nil && len(*regions)<maxRegionsPerFile {
+						region:=methodRegion{Class:class,Name:m.Name,Signature:m.Signature,Line:m.Line,From:t[seg].Line,To:t[j+1].Line}
+						if t[j+1].S=="{" {
+							last:=matching(t,j+1,"{","}")
+							if last>=0&&last<end {
+								region.To=t[last].Line
+								region.Calls=methodCallNames(t[j+2:last])
+							} else {region.To=0}
+						}
+						if region.To>=region.Line {*regions=append(*regions,region)}
+					}
 				}
 			}
 			i = j
@@ -342,7 +360,10 @@ func parseScript(s, path, root string) ([]Class, []Finding) {
 	t, issues := lex(s)
 	return parseTokens(t, issues, path, root)
 }
-func parseTokens(t []Token, issues []Finding, path, root string) ([]Class, []Finding) {
+func parseTokens(t []Token,issues []Finding,path,root string)([]Class,[]Finding) {
+	return parseTokensWithRegions(t,issues,path,root,nil)
+}
+func parseTokensWithRegions(t []Token,issues []Finding,path,root string,regions *[]methodRegion)([]Class,[]Finding) {
 	issues = append(issues, delimiters(t)...)
 	var classes []Class
 	for i := 0; i+1 < len(t); i++ {
@@ -365,7 +386,7 @@ func parseTokens(t []Token, issues []Finding, path, root string) ([]Class, []Fin
 		if k < 0 {
 			continue
 		}
-		c.Methods = parseMethods(t, j+1, k)
+		c.Methods = parseMethodsWithRegions(t,j+1,k,c.Name,regions)
 		classes = append(classes, c)
 	}
 	for i := range issues {
@@ -698,19 +719,19 @@ func (e *Engine) inheritance(q string, n int) (obj, error) {
 	}
 	return obj{"nodes": nodes, "note": "Explicit base declarations only; actual modded order depends on load order; unresolved is not necessarily an error"}, nil
 }
-func (e *Engine) readSourceLines(p string) (string, []string, error) {
-	a, err := e.safe(p)
-	if err != nil {
-		return "", nil, err
-	}
-	b, err := readBound(a, maxFile)
-	if err != nil {
-		return "", nil, err
-	}
-	if !utf8.Valid(b) {
-		return "", nil, errors.New("not UTF-8 text")
-	}
-	return a, strings.Split(string(b), "\n"), nil
+func (e *Engine) readSourceLines(p string)(string,[]string,error) {
+	a,lines,_,err:=e.readSourceSnapshot(p,false)
+	return a,lines,err
+}
+func (e *Engine) readSourceSnapshot(p string,hash bool)(string,[]string,string,error) {
+	a,err:=e.safe(p)
+	if err!=nil{return "",nil,"",err}
+	b,err:=readBound(a,maxFile)
+	if err!=nil{return "",nil,"",err}
+	if !utf8.Valid(b){return "",nil,"",errors.New("not UTF-8 text")}
+	digest:=""
+	if hash {digest=fmt.Sprintf("%x",sha256.Sum256(b))}
+	return a,strings.Split(string(b),"\n"),digest,nil
 }
 
 func (e *Engine) source(p string, from, to int) (obj, error) {

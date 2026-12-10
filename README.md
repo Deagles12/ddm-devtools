@@ -5,7 +5,7 @@
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 ![Platform](https://img.shields.io/badge/Windows-x64-2563EB?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-25%20tools-475569?style=flat-square)
-![Version](https://img.shields.io/badge/version-0.4.0--dev-64748B?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.5.0--dev-64748B?style=flat-square)
 ![CI](https://github.com/Deagles12/ddm-devtools/actions/workflows/ci.yml/badge.svg?branch=main)
 
 [Quick start](#quick-start) · [What it does](#what-it-does) · [Performance](#performance) · [MCP tools](#mcp-tools) · [CLI](#cli-reference) · [Changelog](CHANGELOG.md)
@@ -14,7 +14,7 @@ DDM DevTools gives Codex, OpenCode and other local MCP clients access to indexed
 
 It is a standalone Go executable with no third-party Go dependencies, no required LLM, no API key and no cloud service. Project access is read-only.
 
-> **Development preview:** 0.4.0-dev is the current development preview, including the performance and context-efficiency improvements. It is not a stable release.
+> **Development preview:** 0.5.0-dev is the current development preview, including the semantic engine and context-efficiency improvements. It is not a stable release.
 
 ## What it does
 
@@ -34,17 +34,17 @@ For example, ask your coding agent:
 
 The agent can use `get_context`, `search_symbols`, `check_call`, `read_source` and `impact_analysis` instead of repeatedly scanning the same files. It must still verify its findings against the real source and compiler.
 
-## What's new in 0.4.0-dev
+## What's new in 0.5.0-dev
 
-| Capability | 0.3.1 | 0.4.0-dev |
+| Capability | 0.3.1 | 0.5.0-dev |
 | --- | --- | --- |
 | MCP tools | 15 | **25 (+66.7%)** |
 | Concurrent MCP calls | 1 | **Up to 4** |
 | Source parsing workers | 1 | **Up to 4** |
 | Changed-file indexing | Reparse changed files, rebuild lookup maps | Update affected symbol buckets |
 | Index refresh | Queries wait behind the scan | Queries may use the last published index |
-| Context discovery | Separate search and read calls | Ranked, deduplicated, byte-budgeted context |
-| Symbol search | Exact and substring | Exact, prefix, substring, fuzzy and paginated |
+| Context discovery | Separate search and read calls | Ranked, deduplicated, byte-budgeted context with bounded graph neighbors and method slices |
+| Symbol search | Exact and substring | Trigram-filtered exact, prefix, substring, fuzzy and paginated |
 | Git review | Not available | Changed-script checks and declaration diffs |
 | Runtime diagnostics | Group log messages | Source-correlated error frames |
 | Asset inspection | Basic packaging audit | Quoted local asset paths and case collisions |

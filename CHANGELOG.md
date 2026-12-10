@@ -1,6 +1,8 @@
 # Changelog
 
-## Semantic engine (unreleased)
+## 0.5.0-dev - Semantic engine (unreleased)
+
+- Collect method regions and bounded lexical call edges during the existing token parse. Expand context with bounded, labeled call/inheritance neighbors without replacing direct matches. Verify live source hashes before applying method-boundary slices to adaptive context requests; explicit byte budgets retain the original excerpt behavior. The version change rebuilds old index snapshots and rejects obsolete daemon connections.
 
 - Index symbol trigrams and length buckets incrementally. Retrieve a conservative superset of exact, substring and fuzzy candidates before applying the existing ranking; short queries retain a complete fallback. Preserve result ordering and pagination.
 

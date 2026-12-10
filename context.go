@@ -18,6 +18,7 @@ type contextHit struct {
 	Line int
 	Base string
 	Score int
+	Relation string
 }
 
 func contextTerms(q string) []string {
@@ -121,6 +122,13 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			}
 		}
 	}
+	// Keep exact/lexical evidence first; use remaining capacity for
+	// bounded graph neighbors, never displacing a direct result.
+	if len(hits)>0 && len(hits)<maxHits {
+		related:=e.contextNeighborsLocked(ctx,hits,scope,maxHits-len(hits))
+		hits=append(hits,related...)
+		total+=len(related)
+	}
 	if err:=ctx.Err();err!=nil{e.mu.RUnlock();return nil,err}
 	e.contextRanks.put(cacheKey,contextRankResult{hits,total})
 	}
@@ -139,24 +147,37 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			refs[key]=append(refs[key],ref)
 		}
 	}
+	// Copy just the structural metadata needed by this request.
+	type sliceInfo struct { from,to int; hash string }
+	slices:=map[contextIdentity]sliceInfo{}
+	if adaptive {
+		for _,h:=range hits {
+			entry:=e.entries[h.File]
+			if region,ok:=findMethodRegion(entry,h);ok&&entry.SourceHash!="" {
+				slices[identityOf(h)]=sliceInfo{region.From,region.To,entry.SourceHash}
+			}
+		}
+	}
 	skipped:=e.skipped
 	e.mu.RUnlock()
 	results:=[]obj{}
-	out:=obj{"query":a.Query,"results":results,"total_candidates":total,"truncated":false,"skipped_files":skipped,"note":"Ranked lexical evidence; references and inheritance are not compiler-resolved. Budget is serialized JSON bytes, not model tokens."}
+	out:=obj{"query":a.Query,"results":results,"total_candidates":total,"truncated":false,"skipped_files":skipped,"note":"Lexical matches plus bounded graph neighbors. Call edges are candidates, not resolved calls. Budget is JSON bytes, not tokens."}
 	// Reuse source reads within this request, with a bounded retained footprint.
 	// Count string headers as well as content; large files are not retained.
 	type sourceRead struct {
 		path string
 		lines []string
+		hash string
 		err error
 	}
 	const maxRetainedSource = 8 << 20
 	cached := map[string]sourceRead{}
 	retained := 0
-	read := func(path string, from, to int) (obj,error) {
+	read := func(h contextHit,from,to int)(obj,error) {
+		path:=h.File
 		v,ok := cached[path]
 		if !ok {
-			v.path,v.lines,v.err = e.readSourceLines(path)
+			v.path,v.lines,v.hash,v.err = e.readSourceSnapshot(path,adaptive)
 			size := 16*len(v.lines)
 			for _,line := range v.lines { size += len(line)+1 }
 			if v.err == nil && size <= maxRetainedSource-retained {
@@ -165,6 +186,13 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			}
 		}
 		if v.err!=nil { return nil,v.err }
+		if region,ok:=slices[identityOf(h)];ok&&region.hash==v.hash {
+			// Small methods fit in full; longer methods show the signature
+			// and first body lines only, within their actual boundaries.
+			from=region.from
+			to=min(region.to,max(h.Line+3,from+7))
+			if region.to-from<=15 && budget>=4096 {to=region.to}
+		}
 		return sourceFromLines(v.path,v.lines,from,to)
 	}
 	// Suppress only lines already sent, not entire partially overlapping windows.
@@ -177,6 +205,7 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if err:=ctx.Err();err!=nil{return nil,err}
 		row:=obj{"class":h.Class,"file":h.File,"line":h.Line,"score":h.Score}
 		if h.Base!="" { row["base"]=h.Base }
+		if h.Relation!="" {row["relation"]=h.Relation}
 		key:=strings.ToLower(h.Method)
 		if h.Method!="" {
 			row["method"]=h.Method
@@ -187,7 +216,7 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if adaptive && budget<=3072 {before,after=1,3}
 		from,to:=max(1,h.Line-before),h.Line+after
 		var included []int
-		if source,err:=read(h.File,from,to);err==nil {
+		if source,err:=read(h,from,to);err==nil {
 			var lines []string
 			for i,line:=range source["lines"].([]string) {
 				n:=source["from"].(int)+i
