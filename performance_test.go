@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -113,6 +114,12 @@ func TestIndexCountsAfterDeltaAndRebuild(t *testing.T) {
 	check()
 	e.refresh(true)
 	check()
+	for p:=range e.entries {
+		if err:=os.Remove(p);err!=nil { t.Fatal(err) }
+	}
+	e.refresh(true)
+	check()
+	if e.stats()["classes"]!=0 { t.Fatal(e.stats()) }
 }
 
 func TestCancelledLeafWaitingForSlot(t *testing.T) {

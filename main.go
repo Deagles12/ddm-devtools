@@ -512,7 +512,7 @@ func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) i
 		changed = make(map[string]bool, len(next))
 		for p := range next { changed[p] = true }
 	}
-	if len(changed) > 0 { e.applyIndexDelta(previous, next, changed) }
+	if len(changed) > 0 || previous == nil { e.applyIndexDelta(previous, next, changed) }
 	e.indexReady = true
 	e.refreshing = false
 	if generation == e.generation && !result.retry {
