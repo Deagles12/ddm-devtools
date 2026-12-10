@@ -41,3 +41,5 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 - Use `asset_audit` on the actual source directory of an addon with its explicitly known virtual PBO prefix (not a guessed prefix). External paths are not verified; use official DayZ tools for binary asset and runtime checks.
 
 - If an exact lookup returns nothing, use `search_symbols` for spelling candidates; follow `next_offset` only when necessary and verify exact signatures before editing.
+
+- After editing, explicitly await `refresh_index` before validating or relying on new symbols. Concurrent lookups can read the last published index while a refresh is in progress; check `index_stats.refresh_in_progress` when freshness matters.

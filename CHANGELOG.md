@@ -2,6 +2,8 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Separate refresh writer from the query mutex; keep the last published index readable during scans and cache writes, preserve watcher invalidations, and report refresh activity.
+
 - Add ranked fuzzy `search_symbols` with class/path filters, pagination and bounded JSON pages.
 
 - Process up to four concurrent MCP calls with a synchronized response writer, serialize metric file writes, deduplicate repeated context references and run Linux race detection in CI.

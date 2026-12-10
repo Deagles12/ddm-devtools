@@ -62,6 +62,9 @@ type Entry struct {
 }
 type Engine struct {
 	mu                   sync.Mutex
+	refreshMu            sync.Mutex
+	refreshing           bool
+	generation           uint64
 	roots                []string
 	entries              map[string]Entry
 	byName               map[string][]Class
@@ -377,32 +380,32 @@ func readBound(p string, limit int64) ([]byte, error) {
 	}
 	return b, err
 }
-func (e *Engine) refresh(force bool) obj {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	start := time.Now()
-	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
-		return e.statsLocked(false, time.Since(start))
-	}
-	next := map[string]Entry{}
-	changed := map[string]bool{}
-	previousReads, previousCount := e.reads, len(e.entries)
-	e.skipped = 0
-	e.problems = nil
+type indexScan struct {
+	next map[string]Entry
+	changed map[string]bool
+	hits, reads, skipped int
+	problems []string
+}
+
+// Previous entry maps are immutable after publication; only the refresh writer
+// creates new maps. Filesystem IO and parsing do not hold Engine.mu.
+func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
+	result := indexScan{next: map[string]Entry{}, changed: map[string]bool{}}
+	next, changed := result.next, result.changed
 	seen := map[string]bool{}
 	for _, root := range e.roots {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
-				e.skipped++
-				if len(e.problems) < 20 {
-					e.problems = append(e.problems, err.Error())
+				result.skipped++
+				if len(result.problems) < 20 {
+					result.problems = append(result.problems, err.Error())
 				}
 				return nil
 			}
 			if d.IsDir() {
 				if p != root {
 					if _, er := e.safe(p); er != nil {
-						e.skipped++
+						result.skipped++
 						return filepath.SkipDir
 					}
 				}
@@ -419,7 +422,7 @@ func (e *Engine) refresh(force bool) obj {
 			}
 			a, err := e.safe(p)
 			if err != nil {
-				e.skipped++
+				result.skipped++
 				return nil
 			}
 			if seen[a] {
@@ -428,18 +431,18 @@ func (e *Engine) refresh(force bool) obj {
 			seen[a] = true
 			st, err := d.Info()
 			if err != nil || st.Size() > maxFile {
-				e.skipped++
+				result.skipped++
 				return nil
 			}
-			old, ok := e.entries[a]
+			old, ok := previous[a]
 			if ok && old.Size == st.Size() && old.Mod.Equal(st.ModTime()) && !force {
-				e.hits++
+				result.hits++
 				next[a] = old
 				return nil
 			}
 			b, err := readBound(a, maxFile)
 			if err != nil || !utf8.Valid(b) {
-				e.skipped++
+				result.skipped++
 				return nil
 			}
 			tokens, lexIssues := lex(string(b))
@@ -447,26 +450,47 @@ func (e *Engine) refresh(force bool) obj {
 			refs, truncated := indexCallTokens(tokens, a, cls)
 			changed[a] = true
 			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
-			e.reads++
+			result.reads++
 			return nil
 		})
 		if err != nil {
-			e.problems = append(e.problems, err.Error())
+			result.problems = append(result.problems, err.Error())
 		}
 	}
-	// Determine removed files as well as new and reparsed files.
-	for p := range e.entries {
+
+	for p := range previous {
 		if _, ok := next[p]; !ok { changed[p] = true }
 	}
+	return result
+}
+
+func (e *Engine) refresh(force bool) obj {
+	return e.refreshWithScan(force, e.scanIndex)
+}
+
+func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) indexScan) obj {
+	start := time.Now()
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	e.mu.Lock()
+	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
+		out := e.statsLocked(false, time.Since(start))
+		e.mu.Unlock()
+		return out
+	}
 	previous := e.entries
+	generation := e.generation
+	e.refreshing = true
+	e.mu.Unlock()
+
+	result := scan(previous, force)
+	next, changed := result.next, result.changed
+	e.mu.Lock()
+	e.hits += result.hits
+	e.reads += result.reads
+	e.skipped, e.problems = result.skipped, result.problems
 	e.entries = next
-	if e.indexReady && !force && len(changed) == 0 {
-		e.last = time.Now()
-		return e.statsLocked(true, time.Since(start))
-	}
-	if e.persist && (force || previousCount != len(next) || e.reads != previousReads || len(changed) > 0) {
-		e.saveCache()
-	}
+	save := e.persist && (force || len(changed) > 0)
 	if !e.indexReady || force {
 		e.byName = map[string][]Class{}
 		e.methods = map[string][]Class{}
@@ -475,10 +499,28 @@ func (e *Engine) refresh(force bool) obj {
 		changed = make(map[string]bool, len(next))
 		for p := range next { changed[p] = true }
 	}
-	e.applyIndexDelta(previous, next, changed)
+	if len(changed) > 0 { e.applyIndexDelta(previous, next, changed) }
 	e.indexReady = true
-	e.last = time.Now()
-	return e.statsLocked(true, time.Since(start))
+	e.refreshing = false
+	if generation == e.generation {
+		e.last = time.Now()
+	} else {
+		// A watcher invalidation during the scan must not be lost.
+		e.last = time.Time{}
+	}
+	e.mu.Unlock()
+
+	if save {
+		err := e.saveCacheSnapshot(next)
+		e.mu.Lock()
+		e.cacheError = ""
+		if err != nil { e.cacheError = err.Error() }
+		e.mu.Unlock()
+	}
+	e.mu.Lock()
+	out := e.statsLocked(true, time.Since(start))
+	e.mu.Unlock()
+	return out
 }
 func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 	n, m, refs, truncated := 0, 0, 0, 0
@@ -489,7 +531,7 @@ func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 			m += len(c.Methods)
 		}
 	}
-	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
 func limit(n int) int {
 	if n <= 0 {
@@ -502,7 +544,7 @@ func limit(n int) int {
 }
 func (e *Engine) ensureIndex() {
 	e.mu.Lock()
-	fresh := !e.last.IsZero() && time.Since(e.last) < 5*time.Second
+	fresh := (!e.last.IsZero() && time.Since(e.last) < 5*time.Second) || (e.refreshing && e.indexReady)
 	e.mu.Unlock()
 	if !fresh {
 		e.refresh(false)

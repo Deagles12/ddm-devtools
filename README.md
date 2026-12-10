@@ -308,7 +308,7 @@ flowchart LR
 - Indexes UTF-8 `.c` files and recognizes ordinary class/method declarations, including Enforce Script `extends` inheritance.
 - Keeps lookup data in memory and stores versioned snapshots on disk.
 - Reuses unchanged files based on size and modification time.
-- Automatically checks index freshness on applicable lookups after five seconds. Use `refresh_index` with `force: true` for an immediate full reparse.
+- Automatically checks index freshness on applicable lookups after five seconds. A single writer scans and parses outside the query mutex; concurrent readers may use the last published index while a refresh runs. First-time lookups wait for the initial index. `index_stats` reports `refresh_in_progress`. Explicit `refresh_index` waits for the writer; use `force: true` for a full reparse. Disk-cache serialization also runs outside the query mutex.
 - Reports skipped files and truncated reference indexes rather than treating incomplete coverage as proof of a missing API.
 
 ### Optional shared daemon

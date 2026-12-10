@@ -86,7 +86,7 @@ func (e *Engine) daemonHandler(address,token string)http.Handler{
 }
 
 func (e *Engine) invalidate(){
- e.mu.Lock();e.last=time.Time{};e.mu.Unlock()
+ e.mu.Lock();e.last=time.Time{};e.generation++;e.mu.Unlock()
 }
 func (e *Engine) watchIndex(ctx context.Context,events <-chan struct{},fallback time.Duration){
  timer:=time.NewTicker(fallback);defer timer.Stop()
