@@ -81,8 +81,9 @@ func (e *Engine) releaseCheck(a Args) (obj,error) {
 }
 
 // Only fixed, read-only Git status is supported. No user-controlled flags or shell.
-func gitStatus(root string)([]byte,error){
-	ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+func gitStatus(root string)([]byte,error){ return gitStatusContext(context.Background(),root) }
+func gitStatusContext(parent context.Context,root string)([]byte,error){
+	ctx,cancel:=context.WithTimeout(parent,15*time.Second)
 	defer cancel()
 	cmd:=exec.CommandContext(ctx,"git","--no-optional-locks","-c","core.fsmonitor=false","-C",root,"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all")
 	// Ignore inherited Git repository redirection variables.
@@ -114,13 +115,14 @@ func parseChanged(b []byte)([]changedFile,error){
 	return out,nil
 }
 
-func (e *Engine) validateChanged(a Args)(obj,error){
+func (e *Engine) validateChanged(a Args)(obj,error){ return e.validateChangedContext(context.Background(),a) }
+func (e *Engine) validateChangedContext(ctx context.Context,a Args)(obj,error){
 	if a.Path==""{a.Path="."}
 	root,err:=e.safe(a.Path)
 	if err!=nil{return nil,err}
 	// Require an explicit repository root, not a directory nested in an unrelated repo.
 	if _,err=os.Lstat(filepath.Join(root,".git"));err!=nil{return nil,fmt.Errorf("path must be a Git working-tree root")}
-	b,err:=gitStatus(root)
+	b,err:=gitStatusContext(ctx,root)
 	if err!=nil{return nil,err}
 	files,err:=parseChanged(b)
 	if err!=nil{return nil,err}
@@ -130,6 +132,7 @@ func (e *Engine) validateChanged(a Args)(obj,error){
 	totalScripts:=0
 	checked:=0
 	for _,f:=range files{
+		if err:=ctx.Err();err!=nil{return nil,err}
 		if !strings.EqualFold(filepath.Ext(f.Path),".c"){continue}
 		totalScripts++
 		if len(rows)>=min(limit(a.Limit),20){continue}

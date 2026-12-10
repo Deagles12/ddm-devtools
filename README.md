@@ -355,7 +355,7 @@ DDM DevTools is an advisory source-inspection toolkit, not an Enforce compiler.
 - **Validation:** XML checks are not schema validation. PBO signature/key checks are based on filenames and presence, not cryptographic verification or matching key identity.
 - **Build and assets:** No PBO extraction, compilation, signing, P3D/PAA parsing, deployment, Workshop publishing or runtime QA is performed by the executable.
 - **Security:** Reads are restricted to configured roots using canonical path checks. There is no arbitrary shell execution tool or external network request from the executable. Git change validation invokes a fixed local read-only Git status command without a shell. This is not an OS security sandbox; avoid untrusted concurrent directory changes and do not index entire drives.
-- **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified; request cancellation is not implemented.
+- **Compatibility:** MCP initialize supports protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Full MCP protocol conformance is not certified. Cancellation notifications suppress pending responses and cancel queued calls, daemon HTTP requests, Git status and cooperative context/symbol scans. Other already-running local operations may finish in the background before their worker slot is released. Up to 64 calls can be pending; excess requests receive a busy error.
 - **Performance:** Cache reuse and tool timings are measurable; verified end-to-end agent acceleration and token savings have not been established.
 
 ## Development

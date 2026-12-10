@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -959,14 +960,18 @@ type Job struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-func (e *Engine) call(name string, a Args) (result any, err error) {
+func (e *Engine) call(name string, a Args) (any, error) {
+	return e.callContext(context.Background(), name, a)
+}
+func (e *Engine) callContext(ctx context.Context, name string, a Args) (result any, err error) {
+	if err := ctx.Err(); err != nil { return nil, err }
 	start := time.Now()
 	if e.persist {
 		defer func() { recordMetric(name, start, result, err) }()
 	}
 	switch name {
 	case "search_symbols":
-		return e.searchSymbols(a)
+		return e.searchSymbolsContext(ctx, a)
 	case "asset_audit":
 		return e.assetAudit(a)
 	case "resolve_callsite":
@@ -978,9 +983,9 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 	case "release_check":
 		return e.releaseCheck(a)
 	case "validate_changed":
-		return e.validateChanged(a)
+		return e.validateChangedContext(ctx, a)
 	case "get_context":
-		return e.getContext(a)
+		return e.getContextWithContext(ctx, a)
 	case "project_map":
 		return e.projectMap(a)
 	case "find_references":
@@ -1024,7 +1029,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 			wg.Add(1)
 			go func(i int, j Job) {
 				defer wg.Done()
-				sem <- struct{}{}
+				select { case sem <- struct{}{}: case <-ctx.Done(): out[i]=obj{"error":ctx.Err().Error()}; return }
 				defer func() { <-sem }()
 				if j.Name == "batch" || j.Name == "refresh_index" {
 					out[i] = obj{"error": "nested batch and refresh not allowed"}
@@ -1037,7 +1042,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 						return
 					}
 				}
-				r, err := e.call(j.Name, v)
+				r, err := e.callContext(ctx, j.Name, v)
 				if err != nil {
 					out[i] = obj{"name": j.Name, "error": err.Error()}
 				} else {
@@ -1046,6 +1051,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 			}(i, j)
 		}
 		wg.Wait()
+		if err := ctx.Err(); err != nil { return nil, err }
 		return obj{"results": out}, nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", name)
@@ -1082,6 +1088,9 @@ func (e *Engine) mcp() {
 }
 
 func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
+	return e.serveMCPWithHandler(in, out, e.mcpToolResultContext)
+}
+func (e *Engine) serveMCPWithHandler(in io.Reader, out io.Writer, handle func(context.Context,json.RawMessage)obj) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 65536), 4<<20)
 	enc := json.NewEncoder(out)
@@ -1093,9 +1102,8 @@ func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
 		if writeErr == nil { writeErr = enc.Encode(resp) }
 		return writeErr
 	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	workers := make(chan struct{}, 4)
+	pool := newMCPPool(send, handle)
+	defer pool.wait()
 	for scanner.Scan() {
 		var req struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -1105,6 +1113,11 @@ func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			if err := send(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}}); err != nil { return err }
+			continue
+		}
+		if req.Method == "notifications/cancelled" && len(req.ID) == 0 {
+			var p struct { RequestID json.RawMessage `json:"requestId"` }
+			if json.Unmarshal(req.Params,&p)==nil { pool.cancel(p.RequestID) }
 			continue
 		}
 		if len(req.ID) == 0 {
@@ -1137,16 +1150,10 @@ func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
 		case "prompts/list":
 			resp["result"] = obj{"prompts": []any{}}
 		case "tools/call":
-			// Bound outstanding requests. Each goroutine owns its response and
-			// raw JSON payload; the shared writer prevents interleaved NDJSON.
-			workers <- struct{}{}
-			wg.Add(1)
-			go func(response obj, params json.RawMessage) {
-				defer wg.Done()
-				defer func(){ <-workers }()
-				response["result"] = e.mcpToolResult(params)
-				_ = send(response)
-			}(resp,req.Params)
+			if err := pool.submit(req.ID, req.Params); err != nil {
+				resp["error"] = obj{"code": -32000, "message": err.Error()}
+				if err := send(resp); err != nil { return err }
+			}
 			continue
 		default:
 			resp["error"] = obj{"code": -32601, "message": "Method not found"}
@@ -1155,7 +1162,7 @@ func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
 			return err
 		}
 	}
-	wg.Wait()
+	pool.wait()
 	if err := scanner.Err(); err != nil { return err }
 	writer.Lock()
 	defer writer.Unlock()
@@ -1163,6 +1170,9 @@ func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
 }
 
 func (e *Engine) mcpToolResult(params json.RawMessage) obj {
+	return e.mcpToolResultContext(context.Background(), params)
+}
+func (e *Engine) mcpToolResultContext(ctx context.Context, params json.RawMessage) obj {
 	var p Job
 	err := json.Unmarshal(params, &p)
 	var a Args
@@ -1171,7 +1181,7 @@ func (e *Engine) mcpToolResult(params json.RawMessage) obj {
 	}
 	var v any
 	if err == nil {
-		v, err = e.dispatch(p.Name, a)
+		v, err = e.dispatchContext(ctx, p.Name, a)
 	}
 	s := ""
 	if err != nil {

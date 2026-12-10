@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -42,7 +43,8 @@ func rankSymbol(q,key string)(string,int,int){
 	return "",0,0
 }
 
-func(e *Engine)searchSymbols(a Args)(obj,error){
+func(e *Engine)searchSymbols(a Args)(obj,error){return e.searchSymbolsContext(context.Background(),a)}
+func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	q:=strings.ToLower(strings.TrimSpace(a.Query))
 	if len(q)>128||!ident(q){return nil,fmt.Errorf("query must be an identifier of 1..128 bytes")}
 	kind:=a.Kind
@@ -61,12 +63,14 @@ func(e *Engine)searchSymbols(a Args)(obj,error){
 	keys:=[]symbolKey{}
 	addKeys:=func(k string,idx map[string][]Class){
 		for name:=range idx{
+			if ctx.Err()!=nil{return}
 			match,rank,d:=rankSymbol(q,name)
 			if match!=""{keys=append(keys,symbolKey{name,k,match,rank,d})}
 		}
 	}
 	if kind!="method"{addKeys("class",e.byName)}
 	if kind!="class"{addKeys("method",e.methods)}
+	if err:=ctx.Err();err!=nil{return nil,err}
 	sort.Slice(keys,func(i,j int)bool{
 		x,y:=keys[i],keys[j]
 		if x.Rank!=y.Rank{return x.Rank<y.Rank}
@@ -93,6 +97,7 @@ func(e *Engine)searchSymbols(a Args)(obj,error){
 		rows=candidate
 	}
 	for _,k:=range keys{
+		if err:=ctx.Err();err!=nil{return nil,err}
 		idx:=e.byName
 		if k.Kind=="method"{idx=e.methods}
 		lastFile:=""

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -48,7 +49,8 @@ func contextScore(terms []string, name, path string) int {
 	return n
 }
 
-func (e *Engine) getContext(a Args) (obj,error) {
+func (e *Engine) getContext(a Args) (obj,error) { return e.getContextWithContext(context.Background(),a) }
+func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 	if len(a.Query) > 2048 { return nil,fmt.Errorf("query exceeds 2048 bytes") }
 	terms := contextTerms(a.Query)
 	if len(terms)==0 { return nil,fmt.Errorf("query must contain a symbol or search terms") }
@@ -83,6 +85,7 @@ func (e *Engine) getContext(a Args) (obj,error) {
 		if len(hits)>maxHits { hits=hits[:maxHits] }
 	}
 	for p, entry:=range e.entries {
+		if err:=ctx.Err();err!=nil{e.mu.Unlock();return nil,err}
 		if scope!="" && !within(scope,p) { continue }
 		rel,_:=filepath.Rel(e.roots[0],p)
 		for _,c:=range entry.Classes {
@@ -116,6 +119,7 @@ func (e *Engine) getContext(a Args) (obj,error) {
 	covered:=map[string][]span{}
 	sentRefs:=map[string]bool{}
 	for _,h:=range hits {
+		if err:=ctx.Err();err!=nil{return nil,err}
 		row:=obj{"class":h.Class,"file":h.File,"line":h.Line,"score":h.Score}
 		if h.Base!="" { row["base"]=h.Base }
 		key:=strings.ToLower(h.Method)

@@ -2,6 +2,8 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add bounded MCP pending requests, responsive cancellation notifications, cooperative cancellation in context/symbol discovery and Git status, and cancellation-aware daemon HTTP requests. Running non-cooperative operations may finish silently.
+
 - Parse changed source files using up to four bounded workers with stable results; explicitly requested refreshes bypass the automatic freshness window.
 
 - Separate refresh writer from the query mutex; keep the last published index readable during scans and cache writes, preserve watcher invalidations, and report refresh activity.
