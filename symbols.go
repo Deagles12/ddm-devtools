@@ -80,15 +80,14 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	keys,hit:=e.symbolRanks.get(cacheKey)
 	if !hit {
 	keys=[]symbolKey{}
-	addKeys:=func(k string,idx map[string][]Class){
-		for name:=range idx{
-			if ctx.Err()!=nil{return}
+	addKeys:=func(k string,idx *symbolLexicon){
+		idx.visitCandidates(ctx,q,func(name string){
 			match,rank,d:=rankSymbol(q,name)
 			if match!=""{keys=append(keys,symbolKey{name,k,match,rank,d})}
-		}
+		})
 	}
-	if kind!="method"{addKeys("class",e.byName)}
-	if kind!="class"{addKeys("method",e.methods)}
+	if kind!="method"{addKeys("class",&e.classLexicon)}
+	if kind!="class"{addKeys("method",&e.methodLexicon)}
 	if err:=ctx.Err();err!=nil{return nil,err}
 	sort.Slice(keys,func(i,j int)bool{
 		x,y:=keys[i],keys[j]

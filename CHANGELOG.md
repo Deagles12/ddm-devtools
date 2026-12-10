@@ -1,5 +1,9 @@
 # Changelog
 
+## Semantic engine (unreleased)
+
+- Index symbol trigrams and length buckets incrementally. Retrieve a conservative superset of exact, substring and fuzzy candidates before applying the existing ranking; short queries retain a complete fallback. Preserve result ordering and pagination.
+
 ## Performance and reliability (unreleased)
 
 - Batch immutable Git HEAD tree/blob reads in review_diff to reduce subprocess overhead on Windows. Bound batch size, validate object framing, preserve literal deleted paths and report Git timeout/stderr; isolate failed batches with a single per-object fallback.

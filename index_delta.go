@@ -31,6 +31,8 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 		e.children=map[string][]Class{}
 		e.pathsByName=map[string][]string{}
 		e.shapes=map[string]cachedMethodShape{}
+		e.classLexicon=symbolLexicon{}
+		e.methodLexicon=symbolLexicon{}
 	}
 	count:=func(entry Entry,delta int) {
 		e.classCount+=delta*len(entry.Classes)
@@ -116,6 +118,8 @@ func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[stri
 	}
 	sortClasses(e.byName,classes)
 	sortClasses(e.methods,methods)
+	for name:=range classes { e.classLexicon.sync(name,len(e.byName[name])>0) }
+	for name:=range methods { e.methodLexicon.sync(name,len(e.methods[name])>0) }
 	sortClasses(e.children,parents)
 	for name:=range filenames { sort.Strings(e.pathsByName[name]) }
 	for k:=range refs {

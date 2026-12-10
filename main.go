@@ -90,6 +90,7 @@ type Engine struct {
 	cacheMigration bool
 	contextRanks rankCache[contextRankKey,contextRankResult]
 	symbolRanks rankCache[symbolRankKey,[]symbolKey]
+	classLexicon, methodLexicon symbolLexicon
 }
 
 func canonical(p string) (string, error) {
