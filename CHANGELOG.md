@@ -5,7 +5,7 @@
 - Add `validate_changed` (fixed read-only Git status) and static `release_check`; external release evidence remains mandatory.
 - Add bounded lexical `get_context` and `project_map` MCP/CLI commands.
 - Reuse lexer tokens for declaration and reference indexing.
-- Skip lookup-map rebuilds when a metadata scan finds no changed or removed files; full filesystem scans still occur.
+- Apply per-file deltas to affected lookup buckets, and skip bucket updates when a metadata scan finds no changes. Full filesystem scans and cache snapshot writes still occur.
 - Reuse authenticated loopback HTTP connections.
 - Add context ranking, output budget, scope and index replacement regression tests and a microbenchmark.
 

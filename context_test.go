@@ -48,3 +48,21 @@ func BenchmarkContext(b *testing.B) {
 	b.ResetTimer()
 	for i:=0;i<b.N;i++ { if _,err=e.getContext(Args{Query:"MarketService ProcessTransaction",BudgetBytes:4096});err!=nil{b.Fatal(err)} }
 }
+
+func TestDeltaMatchesFullRebuild(t *testing.T) {
+	e,r:=fixture(t)
+	p:=filepath.Join(r,"4_World","second.c")
+	put(t,p,"class Other { void EEInit() { x.SetHealth(1); } }")
+	e.refresh(false)
+	put(t,p,"class OtherChanged { void Changed() { x.SetQuantity(123); } }")
+	e.invalidate()
+	e.refresh(false)
+	snapshot:=func()string{
+		b,err:=json.Marshal([]any{e.byName,e.methods,e.refs})
+		if err!=nil{t.Fatal(err)}
+		return string(b)
+	}
+	got:=snapshot()
+	e.refresh(true)
+	if want:=snapshot();got!=want{t.Fatal("delta and full rebuild differ",got,want)}
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -94,8 +93,7 @@ func gitStatus(root string)([]byte,error){
 	cmd.Env=append(cmd.Env,"GIT_OPTIONAL_LOCKS=0","GIT_TERMINAL_PROMPT=0")
 	out,err:=cmd.StdoutPipe()
 	if err!=nil{return nil,err}
-	var stderr bytes.Buffer
-	cmd.Stderr=&stderr
+	cmd.Stderr=io.Discard
 	if err=cmd.Start();err!=nil{return nil,err}
 	b,readErr:=io.ReadAll(io.LimitReader(out,(2<<20)+1))
 	if readErr!=nil||len(b)>2<<20 { _=cmd.Process.Kill();_=cmd.Wait();return nil,fmt.Errorf("Git status output exceeds limit or could not be read") }

@@ -385,6 +385,7 @@ func (e *Engine) refresh(force bool) obj {
 		return e.statsLocked(false, time.Since(start))
 	}
 	next := map[string]Entry{}
+	changed := map[string]bool{}
 	previousReads, previousCount := e.reads, len(e.entries)
 	e.skipped = 0
 	e.problems = nil
@@ -444,6 +445,7 @@ func (e *Engine) refresh(force bool) obj {
 			tokens, lexIssues := lex(string(b))
 			cls, issues := parseTokens(tokens, lexIssues, a, root)
 			refs, truncated := indexCallTokens(tokens, a, cls)
+			changed[a] = true
 			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
 			e.reads++
 			return nil
@@ -452,40 +454,28 @@ func (e *Engine) refresh(force bool) obj {
 			e.problems = append(e.problems, err.Error())
 		}
 	}
-	// Cache loads initially populate entries but not the lookup maps.
-	unchanged := !force && e.indexReady && previousCount == len(next) && e.reads == previousReads
-	if unchanged {
-		for p := range next {
-			if _, ok := e.entries[p]; !ok { unchanged = false; break }
-		}
+	// Determine removed files as well as new and reparsed files.
+	for p := range e.entries {
+		if _, ok := next[p]; !ok { changed[p] = true }
 	}
+	previous := e.entries
 	e.entries = next
-	if unchanged {
+	if e.indexReady && !force && len(changed) == 0 {
 		e.last = time.Now()
 		return e.statsLocked(true, time.Since(start))
 	}
-	if e.persist && (force || previousCount != len(next) || e.reads != previousReads) {
+	if e.persist && (force || previousCount != len(next) || e.reads != previousReads || len(changed) > 0) {
 		e.saveCache()
 	}
-	e.byName = map[string][]Class{}
-	e.methods = map[string][]Class{}
-	e.refs = map[string][]CallRef{}
-	paths := make([]string, 0, len(next))
-	for p := range next {
-		paths = append(paths, p)
+	if !e.indexReady || force {
+		e.byName = map[string][]Class{}
+		e.methods = map[string][]Class{}
+		e.refs = map[string][]CallRef{}
+		previous = nil
+		changed = make(map[string]bool, len(next))
+		for p := range next { changed[p] = true }
 	}
-	sort.Strings(paths)
-	for _, p := range paths {
-		for _, ref := range next[p].Refs { k := strings.ToLower(ref.Symbol); e.refs[k] = append(e.refs[k], ref) }
-		for _, c := range next[p].Classes {
-			key := strings.ToLower(c.Name)
-			e.byName[key] = append(e.byName[key], c)
-			for _, m := range c.Methods {
-				k := strings.ToLower(m.Name)
-				e.methods[k] = append(e.methods[k], c)
-			}
-		}
-	}
+	e.applyIndexDelta(previous, next, changed)
 	e.indexReady = true
 	e.last = time.Now()
 	return e.statsLocked(true, time.Since(start))
