@@ -1286,6 +1286,7 @@ func main() {
 	noCache := flags.Bool("no-cache", false, "Disable persistent cache and metrics")
 	trials := flags.Int("trials", 3, "Benchmark trials (1-10)")
 	flags.Parse(os.Args[2:])
+	if cmd!="get-context" && cmd!="search-symbols" && *n==0 { *n=20 }
 	// Context and graph discovery include all configured roots by default,
 	// matching the MCP API. Explicit --path still scopes the request.
 	if cmd=="get-context" || cmd=="project-map" || cmd=="impact-analysis" || cmd=="search-symbols" {

@@ -64,6 +64,7 @@ func contextScoreNormalized(terms []string, name, path string) int {
 
 func (e *Engine) getContext(a Args) (obj,error) { return e.getContextWithContext(context.Background(),a) }
 func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
+	if err:=ctx.Err();err!=nil{return nil,err}
 	if len(a.Query) > 2048 { return nil,fmt.Errorf("query exceeds 2048 bytes") }
 	terms := contextTerms(a.Query)
 	exact:=contextIdentifiers(a.Query)

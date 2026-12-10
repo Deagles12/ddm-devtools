@@ -2,6 +2,8 @@
 
 ## Performance and reliability (unreleased)
 
+- Consolidate the installed agent skill into a progressive retrieval workflow, avoiding repeated searches and retaining all mandatory release gates. Prefer small independent batches and precise API queries.
+
 - Use adaptive byte budgets and result limits for context/symbol retrieval; explicit limits and budgets remain authoritative. Preserve declaration evidence by trimming optional reference samples and source windows progressively.
 - Cache bounded context rankings and symbol candidates in memory until index changes; never cache live source excerpts across requests. CLI defaults match MCP.
 

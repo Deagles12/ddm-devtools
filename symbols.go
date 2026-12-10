@@ -57,6 +57,7 @@ func rankSymbol(q,key string)(string,int,int){
 
 func(e *Engine)searchSymbols(a Args)(obj,error){return e.searchSymbolsContext(context.Background(),a)}
 func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
+	if err:=ctx.Err();err!=nil{return nil,err}
 	q:=strings.ToLower(strings.TrimSpace(a.Query))
 	if len(q)>128||!ident(q){return nil,fmt.Errorf("query must be an identifier of 1..128 bytes")}
 	kind:=a.Kind
