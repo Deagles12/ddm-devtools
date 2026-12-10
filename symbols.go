@@ -64,7 +64,10 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	if kind!="all"&&kind!="class"&&kind!="method"{return nil,fmt.Errorf("kind must be all, class or method")}
 	if a.Offset<0||a.Offset>1000000{return nil,fmt.Errorf("offset must be 0..1000000")}
 	budget:=a.BudgetBytes
-	if budget==0{budget=12000}
+	if budget==0 {
+		budget=3072
+		if a.Limit>0 {budget=min(12000,max(budget,512*limit(a.Limit)))}
+	}
 	if budget<1024||budget>28000{return nil,fmt.Errorf("budget_bytes must be 1024..28000")}
 	var scope string
 	if a.Path!=""{var err error;scope,err=e.safe(a.Path);if err!=nil{return nil,err}}
@@ -72,7 +75,10 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	e.lookups.Add(1)
-	keys:=[]symbolKey{}
+	cacheKey:=symbolRankKey{q,kind}
+	keys,hit:=e.symbolRanks.get(cacheKey)
+	if !hit {
+	keys=[]symbolKey{}
 	addKeys:=func(k string,idx map[string][]Class){
 		for name:=range idx{
 			if ctx.Err()!=nil{return}
@@ -90,6 +96,9 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 		if x.Name!=y.Name{return x.Name<y.Name}
 		return x.Kind<y.Kind
 	})
+	// Very broad results are deliberately not retained.
+	if len(keys)<=1024 {e.symbolRanks.put(cacheKey,keys)}
+	}
 	rows:=[]obj{}
 	out:=obj{"query":q,"kind":kind,"offset":a.Offset,"results":rows,"total":0,"next_offset":nil,"skipped_files":e.skipped,"note":"Fuzzy results are spelling suggestions, not resolved APIs. Pagination is stable while the index is unchanged."}
 	// Account for row bytes once rather than re-encoding the entire page
@@ -101,7 +110,9 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 	add:=func(c Class,k symbolKey,m *Method){
 		total++
 		if total<=a.Offset||full{return}
-		if len(rows)>=limit(a.Limit){full=true;return}
+		n:=limit(a.Limit)
+		if a.Limit<=0 && a.BudgetBytes==0 {n=6}
+		if len(rows)>=n{full=true;return}
 		row:=obj{"name":c.Name,"kind":k.Kind,"class":c.Name,"file":c.File,"line":c.Line,"match":k.Match,"distance":k.Distance,"modded":c.Modded}
 		if m!=nil { row["name"]=m.Name;row["line"]=m.Line;row["signature"]=m.Signature }
 		comma:=0
@@ -147,5 +158,5 @@ func(e *Engine)searchSymbolsContext(ctx context.Context,a Args)(obj,error){
 
 func symbolTools()[]obj{
 	str:=obj{"type":"string"}
-	return []obj{tool("search_symbols","Rank exact, prefix, substring and small spelling-edit matches for classes or methods; supports offset pagination and a JSON byte budget.",schema(obj{"query":str,"kind":obj{"type":"string","enum":[]string{"all","class","method"}},"class":str,"path":str,"limit":obj{"type":"integer","minimum":1,"maximum":100},"offset":obj{"type":"integer","minimum":0,"maximum":1000000},"budget_bytes":obj{"type":"integer","minimum":1024,"maximum":28000}},"query"))}
+	return []obj{tool("search_symbols","Exact/prefix/substring/fuzzy symbol search; paginate with next_offset. Fuzzy matches are suggestions.",schema(obj{"query":str,"kind":obj{"type":"string","enum":[]string{"all","class","method"}},"class":str,"path":str,"limit":obj{"type":"integer","minimum":1,"maximum":100},"offset":obj{"type":"integer","minimum":0,"maximum":1000000},"budget_bytes":obj{"type":"integer","minimum":1024,"maximum":28000}},"query"))}
 }

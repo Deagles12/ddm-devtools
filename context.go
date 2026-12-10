@@ -74,17 +74,19 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		return score
 	}
 	if len(terms)==0 { return nil,fmt.Errorf("query must contain a symbol or search terms") }
-	budget := a.BudgetBytes
-	if budget==0 { budget=12000 }
+	budget, maxHits := contextDefaults(a,len(exact),len(terms))
+	adaptive := a.BudgetBytes==0
 	if budget<1024 || budget>28000 { return nil,fmt.Errorf("budget_bytes must be 1024..28000") }
 	var scope string
 	if a.Path!="" { var err error; scope,err=e.safe(a.Path); if err!=nil { return nil,err } }
 	e.ensureIndex()
 	e.mu.RLock()
 	e.lookups.Add(1)
-	var hits []contextHit
+	cacheKey:=contextRankKey{a.Query,scope,maxHits}
+	ranked,hit:=e.contextRanks.get(cacheKey)
+	hits,total:=ranked.hits,ranked.total
+	if !hit {
 	// Keep only the best bounded candidates while traversing the index.
-	maxHits := min(limit(a.Limit),32)
 	better := func(x,y contextHit) bool {
 		if x.Score!=y.Score { return x.Score>y.Score }
 		if x.File!=y.File { return x.File<y.File }
@@ -93,7 +95,6 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if x.Method!=y.Method { return x.Method<y.Method }
 		return x.Signature<y.Signature
 	}
-	total:=0
 	add:=func(h contextHit) {
 		if h.Score==0 { return }
 		total++
@@ -119,14 +120,20 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 			}
 		}
 	}
+	if err:=ctx.Err();err!=nil{e.mu.RUnlock();return nil,err}
+	e.contextRanks.put(cacheKey,contextRankResult{hits,total})
+	}
 	// Copy related references under lock. They remain lexical candidates.
+	refLimit:=3
+	if adaptive && budget<=3072 {refLimit=1} else if adaptive && budget<=6144 {refLimit=2}
 	refs:=make(map[string][]CallRef)
 	for _,h:=range hits {
 		if h.Method=="" { continue }
 		key:=strings.ToLower(h.Method)
 		if _,ok:=refs[key];ok { continue }
+		refs[key]=nil
 		for _,ref:=range e.refs[key] {
-			if len(refs[key])>=3 { break }
+			if len(refs[key])>=refLimit { break }
 			if scope!="" && !within(scope,ref.File) { continue }
 			refs[key]=append(refs[key],ref)
 		}
@@ -173,9 +180,11 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if h.Method!="" {
 			row["method"]=h.Method
 			row["signature"]=h.Signature
-			if !sentRefs[key] { row["references"]=refs[key] }
+			if !sentRefs[key] && len(refs[key])>0 { row["references"]=refs[key] }
 		}
-		from,to:=max(1,h.Line-2),h.Line+8
+		before,after:=2,8
+		if adaptive && budget<=3072 {before,after=1,3}
+		from,to:=max(1,h.Line-before),h.Line+after
 		var included []int
 		if source,err:=read(h.File,from,to);err==nil {
 			var lines []string
@@ -192,14 +201,29 @@ func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
 		if len(results)>0 { comma=1 }
 		b,err:=json.Marshal(row)
 		if err!=nil { return nil,err }
-		// Base uses truncated=false, which is one byte longer than true.
-		if len(base)+rowsBytes+comma+len(b)>budget {
-			delete(row,"source")
+		// Keep the signature/location first. Drop reference samples before
+		// source, then shrink the source excerpt rather than discard it whole.
+		fits:=func()bool{return len(base)+rowsBytes+comma+len(b)<=budget}
+		if !fits() {
 			delete(row,"references")
 			row["context_omitted_for_budget"]=true
 			b,err=json.Marshal(row)
-			if err!=nil { return nil,err }
-			if len(base)+rowsBytes+comma+len(b)>budget { break }
+			if err!=nil{return nil,err}
+		}
+		if !fits() {
+			if lines,ok:=row["source"].([]string);ok {
+				// Prefer the declaration and closest lines. Keep source order.
+				for len(lines)>0 && !fits() {
+					first,last:=included[0],included[len(included)-1]
+					if h.Line-first>last-h.Line {
+						lines=lines[1:];included=included[1:]
+					} else {lines=lines[:len(lines)-1];included=included[:len(included)-1]}
+					if len(lines)==0 {delete(row,"source")} else {row["source"]=lines}
+					b,err=json.Marshal(row)
+					if err!=nil{return nil,err}
+				}
+			}
+			if !fits(){break}
 		}
 		rowsBytes+=comma+len(b)
 		if _,ok:=row["source"];ok {
@@ -251,7 +275,7 @@ func contextTools() []obj {
 	str:=obj{"type":"string"}
 	num:=obj{"type":"integer","minimum":1,"maximum":100}
 	return []obj{
-		tool("get_context","Find ranked DayZ symbols, bounded source excerpts and lexical references in one request.",schema(obj{"query":str,"path":str,"limit":num,"budget_bytes":obj{"type":"integer","minimum":1024,"maximum":28000}},"query")),
+		tool("get_context","Discover relevant symbols, source and lexical references; start with the adaptive budget, expand only as needed.",schema(obj{"query":str,"path":str,"limit":num,"budget_bytes":obj{"type":"integer","minimum":1024,"maximum":28000}},"query")),
 		tool("project_map","Summarize indexed source files, classes and methods by root and script module.",schema(obj{"path":str,"limit":num})),
 	}
 }

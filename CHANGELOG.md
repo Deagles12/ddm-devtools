@@ -2,6 +2,9 @@
 
 ## Performance and reliability (unreleased)
 
+- Use adaptive byte budgets and result limits for context/symbol retrieval; explicit limits and budgets remain authoritative. Preserve declaration evidence by trimming optional reference samples and source windows progressively.
+- Cache bounded context rankings and symbol candidates in memory until index changes; never cache live source excerpts across requests. CLI defaults match MCP.
+
 - Prefer exact compound identifiers in contextual ranking and normalize relative paths once per source file.
 
 - Extend cooperative cancellation into reference, override, impact and log analysis. Validate an exact indexed file without scanning every path; iterate logs without allocating a full line slice.

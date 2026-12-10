@@ -187,7 +187,8 @@ The preflight never claims release readiness without external evidence. Build, c
 - Filesystem scans, parsing and cache writes run outside the query mutex. Up to four bounded parsing workers process changed files.
 - Concurrent readers can use the last published index during a refresh. Explicit refreshes bypass the five-second automatic freshness window.
 - Compatible clients can reuse daemon HTTP connections. MCP accepts up to 64 pending requests, with up to four executing at a time.
-- `get_context` deduplicates overlapping source excerpts and repeated references. `get_context` and `search_symbols` support exact JSON-byte budgets (1,024–28,000 bytes).
+- `get_context` and `search_symbols` use compact adaptive defaults (context 2–12 KiB depending on query breadth and requested limit; symbol search starts at 3 KiB). Explicit budgets of 1,024–28,000 bytes override defaults. Context preserves signatures and prioritizes nearby source before optional references.
+- Bounded in-memory ranking caches reuse repeated context and symbol queries until the source index changes. Source excerpts are always read from the current files, never cached across requests.
 
 ### Engineering targets (not benchmark results)
 

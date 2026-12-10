@@ -8,6 +8,10 @@ import (
 // applyIndexDelta updates only symbol buckets touched by changed files.
 // Caller holds Engine.mu. Bucket order remains deterministic.
 func (e *Engine) applyIndexDelta(previous,next map[string]Entry,changed map[string]bool) {
+	// Cached rankings depend on the published index, never on live source.
+	// Lock order is Engine.mu then the individual ranking cache mutex.
+	e.contextRanks.clear()
+	e.symbolRanks.clear()
 	classes:=map[string]bool{}
 	methods:=map[string]bool{}
 	refs:=map[string]bool{}

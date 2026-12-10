@@ -88,6 +88,8 @@ type Engine struct {
 	cacheError           string
 	cacheDirty map[string]bool // refresh writer owns pending disk writes
 	cacheMigration bool
+	contextRanks rankCache[contextRankKey,contextRankResult]
+	symbolRanks rankCache[symbolRankKey,[]symbolKey]
 }
 
 func canonical(p string) (string, error) {
@@ -1269,8 +1271,8 @@ func main() {
 	q := flags.String("query", "", "Search query or class name")
 	p := flags.String("path", ".", "File or directory")
 	cl := flags.String("class", "", "Class filter")
-	n := flags.Int("limit", 20, "Maximum results (1-100)")
-	budget := flags.Int("budget-bytes", 12000, "Maximum JSON bytes for get-context (1024-28000)")
+	n := flags.Int("limit", 0, "Maximum results (1-100; 0=tool default)")
+	budget := flags.Int("budget-bytes", 0, "Maximum JSON bytes for context/symbol search (1024-28000; 0=adaptive)")
 	workshopID := flags.String("workshop-id", "", "Expected published Workshop item ID")
 	prefix := flags.String("prefix", "", "Virtual PBO path prefix for asset-audit")
 	kind := flags.String("kind", "all", "Symbol kind: all, class, method")
