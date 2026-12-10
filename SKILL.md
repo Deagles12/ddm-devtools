@@ -28,3 +28,22 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 3. **Signing:** Every distributed PBO must have a matching `.bisign` and the package must supply its corresponding public `.bikey` in `Keys`. Reuse the established signing key for an existing release unless the owner explicitly approves rotation; never publish a `.biprivatekey` or private key directory. Use official DayZ signing/verification tools to validate the actual new PBO/signature/key combination. File presence alone is not cryptographic verification; `audit_mod` is only advisory.
 4. **Server files and QA:** Validate supplied Central Economy XML (including unique class names and intended loot defaults), and inspect the actual release layout, including Addons, Keys, mod.cpp and meta.cpp. Run client/server smoke tests, inspect logs, and test joining with signature enforcement enabled where applicable. A successful AddonBuilder run alone is not runtime validation. Report build, cryptographic verification, runtime QA and publication as separate statuses; never mark an unperformed check as passed.
 5. **Publication:** Use the freshly built and verified release directory with DayZ Publisher, select the existing Workshop item for updates, and check the target ID before upload. Do not publish without the owner's authorization. After authorized publication, verify the downloaded Workshop package's ID and relevant files; confirm launcher/server recognition where possible. Record the verified item ID, build output, test results and concise changelog.
+
+## Context-first discovery
+- Start broad code discovery with `get_context` (query with relevant identifiers; budget_bytes 4000–12000). Verify exact declarations and call compatibility with existing tools. Use `project_map` for a compact workspace inventory. The context ranking is lexical, not proof of semantic resolution.
+
+- Before review, use `validate_changed` on an allowed Git repository root, then verify dependent callers manually. Before release, use `release_check` with the owner-confirmed Workshop ID on the actual release directory. External build, signing and runtime checks remain mandatory; do not treat NOT_TESTED as PASS.
+
+- Before changing a class API, use `impact_analysis` with the exact class and method names; inspect lexical reference candidates instead of treating them as resolved calls. For runtime errors, use `diagnose_log` on an allowed log file, check source-revision alignment and verify ambiguous paths. A matched frame is not proof of a root cause.
+
+- Use `resolve_callsite` with the source file and `from` line when a call's receiver type is uncertain. Treat inferred types as candidates and verify the actual declarations, especially for modded classes and unsupported expressions.
+
+- Use `asset_audit` on the actual source directory of an addon with its explicitly known virtual PBO prefix (not a guessed prefix). External paths are not verified; use official DayZ tools for binary asset and runtime checks.
+
+- If an exact lookup returns nothing, use `search_symbols` for spelling candidates; follow `next_offset` only when necessary and verify exact signatures before editing.
+
+- After editing, explicitly await `refresh_index` before validating or relying on new symbols. Concurrent lookups can read the last published index while a refresh is in progress; check `index_stats.refresh_in_progress` when freshness matters.
+
+- For `resolve_callsite`, distinguish `declared_field`, `explicit_this_field` and `implicit_this_candidate`. The last can also refer to a global function; verify before assuming member dispatch.
+
+- Before committing API changes, use `review_diff` on the configured Git root and inspect removed signatures and lexical reference candidates. It compares HEAD to working-tree source, not a separately staged snapshot; run actual compilation and tests before declaring compatibility.

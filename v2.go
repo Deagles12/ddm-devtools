@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -167,30 +168,23 @@ func (e *Engine) loadCache() {
 		}
 	}
 }
-func (e *Engine) saveCache() {
+// Save the published immutable entry map without holding the query mutex.
+// The refresh writer serializes snapshot writes within this process.
+func (e *Engine) saveCacheSnapshot(entries map[string]Entry) error {
 	p := e.cachePath()
-	if p == "" {
-		return
-	}
-	b, err := json.Marshal(diskIndex{version, e.roots, e.entries})
-	if err != nil || len(b) > 128<<20 {
-		return
-	}
-	if os.MkdirAll(filepath.Dir(p), 0700) != nil {
-		return
-	}
+	if p == "" { return nil }
+	b, err := json.Marshal(diskIndex{version, e.roots, entries})
+	if err != nil { return err }
+	if len(b) > 128<<20 { return fmt.Errorf("index cache exceeds 128 MiB") }
+	if err = os.MkdirAll(filepath.Dir(p), 0700); err != nil { return err }
 	f, err := os.CreateTemp(filepath.Dir(p), "index-*.tmp")
-	if err != nil {
-		return
-	}
+	if err != nil { return err }
 	defer os.Remove(f.Name())
 	_, err = f.Write(b)
 	ce := f.Close()
-	if err == nil && ce == nil {
-		if err = os.Rename(f.Name(), p); err != nil {
-			e.cacheError = err.Error()
-		}
-	}
+	if err != nil { return err }
+	if ce != nil { return ce }
+	return os.Rename(f.Name(), p)
 }
 
 func (e *Engine) dependencies(q string, n int) (obj, error) {
@@ -270,6 +264,8 @@ type metric struct {
 	OK    bool    `json:"ok"`
 }
 
+var metricWriteMu sync.Mutex
+
 func recordMetric(name string, start time.Time, v any, err error) {
 	d := dataDir()
 	if d == "" || os.Getenv("DDM_NO_METRICS") == "1" {
@@ -291,6 +287,8 @@ func recordMetric(name string, start time.Time, v any, err error) {
 	if os.MkdirAll(p, 0700) != nil {
 		return
 	}
+	metricWriteMu.Lock()
+	defer metricWriteMu.Unlock()
 	f, e := os.OpenFile(filepath.Join(p, fmt.Sprintf("%d.jsonl", os.Getpid())), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if e == nil {
 		defer f.Close()

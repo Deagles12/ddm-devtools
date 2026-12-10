@@ -32,23 +32,30 @@ func (e *Engine) daemonConfig()(string,string,string,error){
  address:=fmt.Sprintf("127.0.0.1:%d",30000+int(binary.BigEndian.Uint16(h[16:18]))%20000)
  return filepath.Join(dir,"daemon",key+".json"),address,key,nil
 }
-func daemonHTTPClient()*http.Client{
- return &http.Client{Timeout:60*time.Second,Transport:&http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:500*time.Millisecond}).DialContext,DisableKeepAlives:true},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+var sharedDaemonClient = &http.Client{
+ Timeout: 60*time.Second,
+ Transport: &http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:500*time.Millisecond}).DialContext,MaxIdleConns:16,MaxIdleConnsPerHost:8,IdleConnTimeout:15*time.Second},
+ CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},
 }
+func daemonHTTPClient()*http.Client { return sharedDaemonClient }
 func (e *Engine) dispatch(name string,a Args)(any,error){
- if !e.persist{return e.call(name,a)}
- file,address,key,err:=e.daemonConfig();if err!=nil{return e.call(name,a)}
- b,err:=readBound(file,8192);if err!=nil{return e.call(name,a)}
+ return e.dispatchContext(context.Background(),name,a)
+}
+func (e *Engine) dispatchContext(ctx context.Context,name string,a Args)(any,error){
+ if err:=ctx.Err();err!=nil{return nil,err}
+ if !e.persist{return e.callContext(ctx,name,a)}
+ file,address,key,err:=e.daemonConfig();if err!=nil{return e.callContext(ctx,name,a)}
+ b,err:=readBound(file,8192);if err!=nil{return e.callContext(ctx,name,a)}
  var d daemonInfo
- if json.Unmarshal(b,&d)!=nil||d.Version!=version||d.Address!=address||d.Key!=key||len(d.Token)!=64{return e.call(name,a)}
+ if json.Unmarshal(b,&d)!=nil||d.Version!=version||d.Address!=address||d.Key!=key||len(d.Token)!=64{return e.callContext(ctx,name,a)}
  payload,err:=json.Marshal(daemonRequest{name,a});if err!=nil{return nil,err}
- req,err:=http.NewRequest("POST","http://"+address+"/call",bytes.NewReader(payload));if err!=nil{return nil,err}
+ req,err:=http.NewRequestWithContext(ctx,"POST","http://"+address+"/call",bytes.NewReader(payload));if err!=nil{return nil,err}
  req.Header.Set("Authorization","Bearer "+d.Token);req.Header.Set("Content-Type","application/json")
  client:=daemonHTTPClient()
  res,err:=client.Do(req)
  if err!=nil{
   var op *net.OpError
-  if errors.As(err,&op)&&op.Op=="dial"{return e.call(name,a)}
+  if errors.As(err,&op)&&op.Op=="dial"{return e.callContext(ctx,name,a)}
   return nil,fmt.Errorf("shared daemon request failed: %w",err)
  }
  defer res.Body.Close()
@@ -71,7 +78,7 @@ func (e *Engine) daemonHandler(address,token string)http.Handler{
   dec:=json.NewDecoder(r.Body);dec.DisallowUnknownFields()
   if err:=dec.Decode(&req);err!=nil{http.Error(w,"invalid request",400);return}
   var extra any;if dec.Decode(&extra)!=io.EOF{http.Error(w,"invalid trailing data",400);return}
-  value,err:=e.call(req.Name,req.Arguments)
+  value,err:=e.callContext(r.Context(),req.Name,req.Arguments)
   var out daemonResponse
   if err!=nil{out.Error=err.Error()}else{
    b,er:=compactResult(value);if er!=nil{out.Error=er.Error()}else{out.Value=json.RawMessage(b)}
@@ -83,7 +90,7 @@ func (e *Engine) daemonHandler(address,token string)http.Handler{
 }
 
 func (e *Engine) invalidate(){
- e.mu.Lock();e.last=time.Time{};e.mu.Unlock()
+ e.mu.Lock();e.last=time.Time{};e.generation++;e.mu.Unlock()
 }
 func (e *Engine) watchIndex(ctx context.Context,events <-chan struct{},fallback time.Duration){
  timer:=time.NewTicker(fallback);defer timer.Stop()

@@ -26,6 +26,9 @@ func ident(s string) bool {
 // Lexical candidates, not resolved references. Comments and quoted literals are tokens, not identifiers.
 func indexCalls(source,path string,classes []Class) ([]CallRef,bool) {
  ts,_:=lex(source)
+ return indexCallTokens(ts,path,classes)
+}
+func indexCallTokens(ts []Token,path string,classes []Class) ([]CallRef,bool) {
  declarations:=map[string]bool{}
  for _,c:=range classes { for _,m:=range c.Methods { declarations[fmt.Sprintf("%s:%d",strings.TrimPrefix(m.Name,"~"),m.Line)]=true } }
  out:=[]CallRef{}

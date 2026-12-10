@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -20,7 +21,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.3.1"
+const version = "0.4.0-dev"
 const maxFile = 8 << 20
 const maxLog = 32 << 20
 const maxFiles = 100000
@@ -62,12 +63,16 @@ type Entry struct {
 }
 type Engine struct {
 	mu                   sync.Mutex
+	refreshMu            sync.Mutex
+	refreshing           bool
+	generation           uint64
 	roots                []string
 	entries              map[string]Entry
 	byName               map[string][]Class
 	methods              map[string][]Class
 	refs map[string][]CallRef
 	last                 time.Time
+	indexReady           bool
 	hits, reads, lookups int
 	skipped              int
 	problems             []string
@@ -321,6 +326,9 @@ func parseMethods(t []Token, start, end int) []Method {
 }
 func parseScript(s, path, root string) ([]Class, []Finding) {
 	t, issues := lex(s)
+	return parseTokens(t, issues, path, root)
+}
+func parseTokens(t []Token, issues []Finding, path, root string) ([]Class, []Finding) {
 	issues = append(issues, delimiters(t)...)
 	var classes []Class
 	for i := 0; i+1 < len(t); i++ {
@@ -373,31 +381,37 @@ func readBound(p string, limit int64) ([]byte, error) {
 	}
 	return b, err
 }
-func (e *Engine) refresh(force bool) obj {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	start := time.Now()
-	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
-		return e.statsLocked(false, time.Since(start))
-	}
-	next := map[string]Entry{}
-	previousReads, previousCount := e.reads, len(e.entries)
-	e.skipped = 0
-	e.problems = nil
+type indexScan struct {
+	next map[string]Entry
+	changed map[string]bool
+	hits, reads, skipped int
+	problems []string
+}
+
+// Previous entry maps are immutable after publication; only the refresh writer
+// creates new maps. Filesystem IO and parsing do not hold Engine.mu.
+func (e *Engine) scanIndex(previous map[string]Entry, force bool) indexScan {
+	return e.scanIndexWithWorkers(previous, force, min(4, runtime.GOMAXPROCS(0)))
+}
+
+func (e *Engine) scanIndexWithWorkers(previous map[string]Entry, force bool, workers int) indexScan {
+	result := indexScan{next: map[string]Entry{}, changed: map[string]bool{}}
+	next, changed := result.next, result.changed
+	jobs := []indexParseJob{}
 	seen := map[string]bool{}
 	for _, root := range e.roots {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
-				e.skipped++
-				if len(e.problems) < 20 {
-					e.problems = append(e.problems, err.Error())
+				result.skipped++
+				if len(result.problems) < 20 {
+					result.problems = append(result.problems, err.Error())
 				}
 				return nil
 			}
 			if d.IsDir() {
 				if p != root {
 					if _, er := e.safe(p); er != nil {
-						e.skipped++
+						result.skipped++
 						return filepath.SkipDir
 					}
 				}
@@ -409,12 +423,12 @@ func (e *Engine) refresh(force bool) obj {
 			if d.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(p), ".c") {
 				return nil
 			}
-			if len(next) >= maxFiles {
+			if len(next)+len(jobs) >= maxFiles {
 				return errors.New("index file limit reached")
 			}
 			a, err := e.safe(p)
 			if err != nil {
-				e.skipped++
+				result.skipped++
 				return nil
 			}
 			if seen[a] {
@@ -423,55 +437,97 @@ func (e *Engine) refresh(force bool) obj {
 			seen[a] = true
 			st, err := d.Info()
 			if err != nil || st.Size() > maxFile {
-				e.skipped++
+				result.skipped++
 				return nil
 			}
-			old, ok := e.entries[a]
+			old, ok := previous[a]
 			if ok && old.Size == st.Size() && old.Mod.Equal(st.ModTime()) && !force {
-				e.hits++
+				result.hits++
 				next[a] = old
 				return nil
 			}
-			b, err := readBound(a, maxFile)
-			if err != nil || !utf8.Valid(b) {
-				e.skipped++
-				return nil
-			}
-			cls, issues := parseScript(string(b), a, root)
-			refs, truncated := indexCalls(string(b), a, cls)
-			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
-			e.reads++
+			jobs = append(jobs, indexParseJob{path:a,root:root,size:st.Size(),mod:st.ModTime()})
 			return nil
 		})
 		if err != nil {
-			e.problems = append(e.problems, err.Error())
+			result.problems = append(result.problems, err.Error())
 		}
 	}
+
+	parsed := e.parseIndexJobs(jobs, workers)
+	for i, item := range parsed {
+		if !item.ok {
+			result.skipped++
+			if len(result.problems)<20 { result.problems=append(result.problems,item.problem) }
+			continue
+		}
+		p := jobs[i].path
+		next[p], changed[p] = item.entry, true
+		result.reads++
+	}
+	for p := range previous {
+		if _, ok := next[p]; !ok { changed[p] = true }
+	}
+	return result
+}
+
+func (e *Engine) refresh(force bool) obj {
+	return e.refreshWithScan(force, e.scanIndex)
+}
+
+func (e *Engine) refreshWithScan(force bool, scan func(map[string]Entry, bool) indexScan) obj {
+	start := time.Now()
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	e.mu.Lock()
+	if !force && !e.last.IsZero() && time.Since(e.last) < 5*time.Second {
+		out := e.statsLocked(false, time.Since(start))
+		e.mu.Unlock()
+		return out
+	}
+	previous := e.entries
+	generation := e.generation
+	e.refreshing = true
+	e.mu.Unlock()
+
+	result := scan(previous, force)
+	next, changed := result.next, result.changed
+	e.mu.Lock()
+	e.hits += result.hits
+	e.reads += result.reads
+	e.skipped, e.problems = result.skipped, result.problems
 	e.entries = next
-	if e.persist && (force || previousCount != len(next) || e.reads != previousReads) {
-		e.saveCache()
+	save := e.persist && (force || len(changed) > 0)
+	if !e.indexReady || force {
+		e.byName = map[string][]Class{}
+		e.methods = map[string][]Class{}
+		e.refs = map[string][]CallRef{}
+		previous = nil
+		changed = make(map[string]bool, len(next))
+		for p := range next { changed[p] = true }
 	}
-	e.byName = map[string][]Class{}
-	e.methods = map[string][]Class{}
-	e.refs = map[string][]CallRef{}
-	paths := make([]string, 0, len(next))
-	for p := range next {
-		paths = append(paths, p)
+	if len(changed) > 0 { e.applyIndexDelta(previous, next, changed) }
+	e.indexReady = true
+	e.refreshing = false
+	if generation == e.generation {
+		e.last = time.Now()
+	} else {
+		// A watcher invalidation during the scan must not be lost.
+		e.last = time.Time{}
 	}
-	sort.Strings(paths)
-	for _, p := range paths {
-		for _, ref := range next[p].Refs { k := strings.ToLower(ref.Symbol); e.refs[k] = append(e.refs[k], ref) }
-		for _, c := range next[p].Classes {
-			key := strings.ToLower(c.Name)
-			e.byName[key] = append(e.byName[key], c)
-			for _, m := range c.Methods {
-				k := strings.ToLower(m.Name)
-				e.methods[k] = append(e.methods[k], c)
-			}
-		}
+	e.mu.Unlock()
+
+	if save {
+		err := e.saveCacheSnapshot(next)
+		e.mu.Lock()
+		e.cacheError = ""
+		if err != nil { e.cacheError = err.Error() }
+		e.mu.Unlock()
 	}
-	e.last = time.Now()
-	return e.statsLocked(true, time.Since(start))
+	e.mu.Lock()
+	out := e.statsLocked(true, time.Since(start))
+	e.mu.Unlock()
+	return out
 }
 func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 	n, m, refs, truncated := 0, 0, 0, 0
@@ -482,7 +538,7 @@ func (e *Engine) statsLocked(scanned bool, d time.Duration) obj {
 			m += len(c.Methods)
 		}
 	}
-	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
+	return obj{"roots": e.roots, "files": len(e.entries), "classes": n, "methods": m, "cache_hits": e.hits, "files_parsed": e.reads, "lookups": e.lookups, "skipped": e.skipped, "problems": e.problems, "scanned": scanned, "elapsed_ms": float64(d.Microseconds()) / 1000, "last_refresh": e.last.UTC().Format(time.RFC3339), "refresh_in_progress": e.refreshing, "cache_policy": "RAM + optional disk snapshot; metadata refresh every 5s", "reference_candidates": refs, "reference_truncated_files": truncated, "disk_entries_loaded": e.diskLoaded, "cache_error": e.cacheError}
 }
 func limit(n int) int {
 	if n <= 0 {
@@ -495,7 +551,7 @@ func limit(n int) int {
 }
 func (e *Engine) ensureIndex() {
 	e.mu.Lock()
-	fresh := !e.last.IsZero() && time.Since(e.last) < 5*time.Second
+	fresh := (!e.last.IsZero() && time.Since(e.last) < 5*time.Second) || (e.refreshing && e.indexReady)
 	e.mu.Unlock()
 	if !fresh {
 		e.refresh(false)
@@ -893,18 +949,47 @@ type Args struct {
 	Jobs  []Job  `json:"jobs"`
 	Argc *int `json:"argc"`
 	ArgumentTypes []string `json:"argument_types"`
+	BudgetBytes int `json:"budget_bytes"`
+	WorkshopID string `json:"workshop_id"`
+	Prefix string `json:"prefix"`
+	Kind string `json:"kind"`
+	Offset int `json:"offset"`
 }
 type Job struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-func (e *Engine) call(name string, a Args) (result any, err error) {
+func (e *Engine) call(name string, a Args) (any, error) {
+	return e.callContext(context.Background(), name, a)
+}
+func (e *Engine) callContext(ctx context.Context, name string, a Args) (result any, err error) {
+	if err := ctx.Err(); err != nil { return nil, err }
 	start := time.Now()
 	if e.persist {
 		defer func() { recordMetric(name, start, result, err) }()
 	}
 	switch name {
+	case "search_symbols":
+		return e.searchSymbolsContext(ctx, a)
+	case "asset_audit":
+		return e.assetAudit(a)
+	case "resolve_callsite":
+		return e.resolveCallsite(a)
+	case "impact_analysis":
+		return e.impactAnalysis(a)
+	case "diagnose_log":
+		return e.diagnoseLog(a)
+	case "release_check":
+		return e.releaseCheck(a)
+	case "review_diff":
+		return e.reviewDiff(ctx, a)
+	case "validate_changed":
+		return e.validateChangedContext(ctx, a)
+	case "get_context":
+		return e.getContextWithContext(ctx, a)
+	case "project_map":
+		return e.projectMap(a)
 	case "find_references":
 		return e.findReferences(a.Query,a.Limit,a.Path)
 	case "check_call":
@@ -916,6 +1001,8 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 	case "check_method":
 		return e.checkMethod(a.Query, a.Class)
 	case "refresh_index":
+		// Explicit refresh must not reuse the automatic freshness window.
+		e.invalidate()
 		return e.refresh(a.Force), nil
 	case "index_stats":
 		return e.stats(), nil
@@ -944,7 +1031,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 			wg.Add(1)
 			go func(i int, j Job) {
 				defer wg.Done()
-				sem <- struct{}{}
+				select { case sem <- struct{}{}: case <-ctx.Done(): out[i]=obj{"error":ctx.Err().Error()}; return }
 				defer func() { <-sem }()
 				if j.Name == "batch" || j.Name == "refresh_index" {
 					out[i] = obj{"error": "nested batch and refresh not allowed"}
@@ -957,7 +1044,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 						return
 					}
 				}
-				r, err := e.call(j.Name, v)
+				r, err := e.callContext(ctx, j.Name, v)
 				if err != nil {
 					out[i] = obj{"name": j.Name, "error": err.Error()}
 				} else {
@@ -966,6 +1053,7 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 			}(i, j)
 		}
 		wg.Wait()
+		if err := ctx.Err(); err != nil { return nil, err }
 		return obj{"results": out}, nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", name)
@@ -983,7 +1071,7 @@ func toolsList() []obj {
 	str := obj{"type": "string"}
 	num := obj{"type": "integer", "minimum": 1, "maximum": 100}
 	boolean := obj{"type": "boolean"}
-	return append(semanticTools(), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
+	return append(append(append(append(append(append(append(append(semanticTools(), contextTools()...), workflowTools()...), intelligenceTools()...), callsiteTools()...), assetTools()...), symbolTools()...), reviewTools()...), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
 }
 func compactResult(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -996,9 +1084,28 @@ func compactResult(v any) (string, error) {
 	return "", fmt.Errorf("result exceeds 32000 bytes (%d); retry with smaller limits or fewer batch jobs", len(b))
 }
 func (e *Engine) mcp() {
-	scanner := bufio.NewScanner(os.Stdin)
+	if err := e.serveMCP(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
+func (e *Engine) serveMCP(in io.Reader, out io.Writer) error {
+	return e.serveMCPWithHandler(in, out, e.mcpToolResultContext)
+}
+func (e *Engine) serveMCPWithHandler(in io.Reader, out io.Writer, handle func(context.Context,json.RawMessage)obj) error {
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 65536), 4<<20)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
+	var writer sync.Mutex
+	var writeErr error
+	send := func(resp obj) error {
+		writer.Lock()
+		defer writer.Unlock()
+		if writeErr == nil { writeErr = enc.Encode(resp) }
+		return writeErr
+	}
+	pool := newMCPPool(send, handle)
+	defer pool.wait()
 	for scanner.Scan() {
 		var req struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -1007,7 +1114,12 @@ func (e *Engine) mcp() {
 			Params  json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			enc.Encode(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}})
+			if err := send(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}}); err != nil { return err }
+			continue
+		}
+		if req.Method == "notifications/cancelled" && len(req.ID) == 0 {
+			var p struct { RequestID json.RawMessage `json:"requestId"` }
+			if json.Unmarshal(req.Params,&p)==nil { pool.cancel(p.RequestID) }
 			continue
 		}
 		if len(req.ID) == 0 {
@@ -1040,36 +1152,47 @@ func (e *Engine) mcp() {
 		case "prompts/list":
 			resp["result"] = obj{"prompts": []any{}}
 		case "tools/call":
-			var p Job
-			err := json.Unmarshal(req.Params, &p)
-			var a Args
-			if err == nil && len(p.Arguments) > 0 {
-				err = json.Unmarshal(p.Arguments, &a)
+			if err := pool.submit(req.ID, req.Params); err != nil {
+				resp["error"] = obj{"code": -32000, "message": err.Error()}
+				if err := send(resp); err != nil { return err }
 			}
-			var v any
-			if err == nil {
-				v, err = e.dispatch(p.Name, a)
-			}
-			s := ""
-			if err != nil {
-				s = err.Error()
-			} else {
-				s, err = compactResult(v)
-				if err != nil {
-					s = err.Error()
-				}
-			}
-			resp["result"] = obj{"content": []obj{{"type": "text", "text": s}}, "isError": err != nil}
+			continue
 		default:
 			resp["error"] = obj{"code": -32601, "message": "Method not found"}
 		}
-		if err := enc.Encode(resp); err != nil {
-			return
+		if err := send(resp); err != nil {
+			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	pool.wait()
+	if err := scanner.Err(); err != nil { return err }
+	writer.Lock()
+	defer writer.Unlock()
+	return writeErr
+}
+
+func (e *Engine) mcpToolResult(params json.RawMessage) obj {
+	return e.mcpToolResultContext(context.Background(), params)
+}
+func (e *Engine) mcpToolResultContext(ctx context.Context, params json.RawMessage) obj {
+	var p Job
+	err := json.Unmarshal(params, &p)
+	var a Args
+	if err == nil && len(p.Arguments) > 0 {
+		err = json.Unmarshal(p.Arguments, &a)
 	}
+	var v any
+	if err == nil {
+		v, err = e.dispatchContext(ctx, p.Name, a)
+	}
+	s := ""
+	if err != nil {
+		s = err.Error()
+	} else {
+		s, err = compactResult(v)
+		if err != nil { s = err.Error() }
+	}
+	return obj{"content": []obj{{"type": "text", "text": s}}, "isError": err != nil}
 }
 
 type rootsFlag []string
@@ -1079,7 +1202,7 @@ func (r *rootsFlag) Set(v string) error { *r = append(*r, v); return nil }
 func printJSON(v any)                   { enc := json.NewEncoder(os.Stdout); enc.SetIndent("", "  "); enc.Encode(v) }
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|daemon|mcp|index|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
+		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|benchmark|discover|ui|daemon|mcp|index|get-context|project-map|release-check|validate-changed|review-diff|impact-analysis|diagnose-log|resolve-callsite|asset-audit|search-symbols|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
 		return
 	}
 	cmd := os.Args[1]
@@ -1094,6 +1217,11 @@ func main() {
 	p := flags.String("path", ".", "File or directory")
 	cl := flags.String("class", "", "Class filter")
 	n := flags.Int("limit", 20, "Maximum results (1-100)")
+	budget := flags.Int("budget-bytes", 12000, "Maximum JSON bytes for get-context (1024-28000)")
+	workshopID := flags.String("workshop-id", "", "Expected published Workshop item ID")
+	prefix := flags.String("prefix", "", "Virtual PBO path prefix for asset-audit")
+	kind := flags.String("kind", "all", "Symbol kind: all, class, method")
+	offset := flags.Int("offset", 0, "Search result offset")
 	from := flags.Int("from", 1, "First line")
 	to := flags.Int("to", 0, "Last line")
 	exact := flags.Bool("exact", false, "Exact match")
@@ -1101,7 +1229,15 @@ func main() {
 	argTypes := flags.String("argument-types","","Optional comma-separated argument types (simple types only; MCP supports arrays)")
 	auto := flags.Bool("auto-vanilla", false, "Add discovered vanilla source directories")
 	noCache := flags.Bool("no-cache", false, "Disable persistent cache and metrics")
+	trials := flags.Int("trials", 3, "Benchmark trials (1-10)")
 	flags.Parse(os.Args[2:])
+	// Context and graph discovery include all configured roots by default,
+	// matching the MCP API. Explicit --path still scopes the request.
+	if cmd=="get-context" || cmd=="project-map" || cmd=="impact-analysis" || cmd=="search-symbols" {
+		pathSet:=false
+		flags.Visit(func(f *flag.Flag){if f.Name=="path"{pathSet=true}})
+		if !pathSet{*p=""}
+	}
 	if cmd == "discover" {
 		printJSON(discovery())
 		return
@@ -1128,6 +1264,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if cmd == "benchmark" {
+		v, err := e.benchmark(*trials, *q)
+		if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
+		printJSON(v)
+		return
+	}
 	e.persist = !*noCache
 	e.loadCache()
 	if cmd == "daemon" { if err := e.serveDaemon(); err != nil { fmt.Fprintln(os.Stderr,err); os.Exit(1) }; return }
@@ -1153,7 +1295,7 @@ func main() {
 		printJSON(obj{"version": version, "os": runtime.GOOS, "cpu_threads": runtime.NumCPU(), "initial_index": cold, "cold_index": cold, "warm_100_lookups_ms": float64(time.Since(start).Microseconds()) / 1000, "lookup_count": e.stats()["lookups"], "note": "Initial index may reuse disk cache. Warm lookup uses RAM; no comparison to actual AI agent runtime"})
 		return
 	}
-	names := map[string]string{"find-references":"find_references","check-call":"check_call","validate-enforce":"validate_enforce","dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
+	names := map[string]string{"review-diff":"review_diff","search-symbols":"search_symbols","asset-audit":"asset_audit","resolve-callsite":"resolve_callsite","impact-analysis":"impact_analysis","diagnose-log":"diagnose_log","release-check":"release_check","validate-changed":"validate_changed","get-context":"get_context","project-map":"project_map","find-references":"find_references","check-call":"check_call","validate-enforce":"validate_enforce","dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
 	name, ok := names[cmd]
 	if !ok {
 		fmt.Fprintln(os.Stderr, "unknown command", cmd)
@@ -1162,7 +1304,7 @@ func main() {
 	if *cl == "" && (cmd == "describe" || cmd == "inheritance") {
 		*cl = *q
 	}
-	a := Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact}
+	a := Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact, BudgetBytes: *budget, WorkshopID: *workshopID, Prefix: *prefix, Kind: *kind, Offset: *offset}
 	if *argc >= 0 { a.Argc = argc }; if *argTypes != "" { a.ArgumentTypes = strings.Split(*argTypes,",") }
 	v, err := e.dispatch(name, a)
 	if err != nil {

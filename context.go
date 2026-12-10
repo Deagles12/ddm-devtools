@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+type contextHit struct {
+	Class string
+	Method string
+	Signature string
+	File string
+	Line int
+	Base string
+	Score int
+}
+
+func contextTerms(q string) []string {
+	// Split both natural-language queries and PascalCase identifiers.
+	var b strings.Builder
+	var prev rune
+	for _, r := range q {
+		if unicode.IsUpper(r) && unicode.IsLower(prev) { b.WriteByte(' ') }
+		if unicode.IsLetter(r) || unicode.IsDigit(r) { b.WriteRune(unicode.ToLower(r)) } else { b.WriteByte(' ') }
+		prev = r
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, w := range strings.Fields(b.String()) {
+		if len(w) < 2 || seen[w] { continue }
+		seen[w] = true
+		out = append(out, w)
+		if len(out) == 24 { break }
+	}
+	return out
+}
+
+func contextScore(terms []string, name, path string) int {
+	name, path = strings.ToLower(name), strings.ToLower(path)
+	n := 0
+	for _, term := range terms {
+		if name == term { n += 16 } else if strings.Contains(name,term) { n += 8 } else if strings.Contains(path,term) { n += 2 }
+	}
+	return n
+}
+
+func (e *Engine) getContext(a Args) (obj,error) { return e.getContextWithContext(context.Background(),a) }
+func (e *Engine) getContextWithContext(ctx context.Context,a Args) (obj,error) {
+	if len(a.Query) > 2048 { return nil,fmt.Errorf("query exceeds 2048 bytes") }
+	terms := contextTerms(a.Query)
+	if len(terms)==0 { return nil,fmt.Errorf("query must contain a symbol or search terms") }
+	budget := a.BudgetBytes
+	if budget==0 { budget=12000 }
+	if budget<1024 || budget>28000 { return nil,fmt.Errorf("budget_bytes must be 1024..28000") }
+	var scope string
+	if a.Path!="" { var err error; scope,err=e.safe(a.Path); if err!=nil { return nil,err } }
+	e.ensureIndex()
+	e.mu.Lock()
+	e.lookups++
+	var hits []contextHit
+	// Keep only the best bounded candidates while traversing the index.
+	maxHits := min(limit(a.Limit),32)
+	better := func(x,y contextHit) bool {
+		if x.Score!=y.Score { return x.Score>y.Score }
+		if x.File!=y.File { return x.File<y.File }
+		if x.Line!=y.Line { return x.Line<y.Line }
+		if x.Class!=y.Class { return x.Class<y.Class }
+		if x.Method!=y.Method { return x.Method<y.Method }
+		return x.Signature<y.Signature
+	}
+	total:=0
+	add:=func(h contextHit) {
+		if h.Score==0 { return }
+		total++
+		i:=sort.Search(len(hits),func(i int)bool{return better(h,hits[i])})
+		if i>=maxHits { return }
+		hits=append(hits,contextHit{})
+		copy(hits[i+1:],hits[i:])
+		hits[i]=h
+		if len(hits)>maxHits { hits=hits[:maxHits] }
+	}
+	for p, entry:=range e.entries {
+		if err:=ctx.Err();err!=nil{e.mu.Unlock();return nil,err}
+		if scope!="" && !within(scope,p) { continue }
+		rel,_:=filepath.Rel(e.roots[0],p)
+		for _,c:=range entry.Classes {
+			score:=contextScore(terms,c.Name,rel)
+			add(contextHit{Class:c.Name,File:p,Line:c.Line,Base:c.Base,Score:score})
+			for _,m:=range c.Methods {
+				ms:=contextScore(terms,m.Name,"")
+				if ms==0 { continue }
+				add(contextHit{Class:c.Name,Method:m.Name,Signature:m.Signature,File:p,Line:m.Line,Base:c.Base,Score:ms+score})
+			}
+		}
+	}
+	// Copy related references under lock. They remain lexical candidates.
+	refs:=make(map[string][]CallRef)
+	for _,h:=range hits {
+		if h.Method=="" { continue }
+		key:=strings.ToLower(h.Method)
+		if _,ok:=refs[key];ok { continue }
+		for _,ref:=range e.refs[key] {
+			if len(refs[key])>=3 { break }
+			if scope!="" && !within(scope,ref.File) { continue }
+			refs[key]=append(refs[key],ref)
+		}
+	}
+	skipped:=e.skipped
+	e.mu.Unlock()
+	results:=[]obj{}
+	out:=obj{"query":a.Query,"results":results,"total_candidates":total,"truncated":false,"skipped_files":skipped,"note":"Ranked lexical evidence; references and inheritance are not compiler-resolved. Budget is serialized JSON bytes, not model tokens."}
+	// Do not repeat overlapping source windows.
+	type span struct{ from,to int }
+	covered:=map[string][]span{}
+	sentRefs:=map[string]bool{}
+	for _,h:=range hits {
+		if err:=ctx.Err();err!=nil{return nil,err}
+		row:=obj{"class":h.Class,"file":h.File,"line":h.Line,"score":h.Score}
+		if h.Base!="" { row["base"]=h.Base }
+		key:=strings.ToLower(h.Method)
+		if h.Method!="" {
+			row["method"]=h.Method
+			row["signature"]=h.Signature
+			if !sentRefs[key] { row["references"]=refs[key] }
+		}
+		from,to:=max(1,h.Line-2),h.Line+8
+		overlap:=false
+		for _,s:=range covered[h.File] { if from<=s.to && to>=s.from { overlap=true;break } }
+		if !overlap {
+			if source,err:=e.source(h.File,from,to);err==nil { row["source"]=source["lines"] } else { row["source_unavailable"]=true }
+		}
+		candidate:=append(results,row)
+		out["results"]=candidate
+		out["truncated"]=true
+		b,err:=json.Marshal(out)
+		if err!=nil { return nil,err }
+		if len(b)>budget {
+			delete(row,"source")
+			delete(row,"references")
+			row["context_omitted_for_budget"]=true
+			b,err=json.Marshal(out)
+			if err!=nil { return nil,err }
+			if len(b)>budget { out["results"]=results;break }
+		}
+		if _,ok:=row["source"];ok { covered[h.File]=append(covered[h.File],span{from,to}) }
+		if _,ok:=row["references"];ok { sentRefs[key]=true }
+		results=candidate
+	}
+	out["results"]=results
+	out["truncated"]=total>len(results)
+	// A long escaped query can itself exhaust a small budget.
+	b,err:=json.Marshal(out)
+	if err!=nil { return nil,err }
+	if len(b)>budget { return nil,fmt.Errorf("query metadata exceeds budget_bytes") }
+	return out,nil
+}
+
+func (e *Engine) projectMap(a Args) (obj,error) {
+	var scope string
+	if a.Path!="" { var err error; scope,err=e.safe(a.Path);if err!=nil{return nil,err} }
+	e.ensureIndex()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
+	type group struct { Root string; Module string; Files int; Classes int; Methods int }
+	groups:=map[string]*group{}
+	for p,entry:=range e.entries {
+		if scope!="" && !within(scope,p) { continue }
+		root:=""
+		for _,r:=range e.roots { if within(r,p) { root=r;break } }
+		mod:=module(p)
+		key:=root+"\x00"+mod
+		g:=groups[key]
+		if g==nil { g=&group{Root:root,Module:mod};groups[key]=g }
+		g.Files++
+		g.Classes+=len(entry.Classes)
+		for _,c:=range entry.Classes { g.Methods+=len(c.Methods) }
+	}
+	keys:=make([]string,0,len(groups))
+	for k:=range groups { keys=append(keys,k) }
+	sort.Strings(keys)
+	rows:=[]*group{}
+	for _,k:=range keys { if len(rows)>=limit(a.Limit){break};rows=append(rows,groups[k]) }
+	return obj{"groups":rows,"total_groups":len(keys),"truncated":len(rows)<len(keys),"skipped_files":e.skipped,"note":"Source inventory grouped by configured root and script module."},nil
+}
+
+func contextTools() []obj {
+	str:=obj{"type":"string"}
+	num:=obj{"type":"integer","minimum":1,"maximum":100}
+	return []obj{
+		tool("get_context","Find ranked DayZ symbols, bounded source excerpts and lexical references in one request.",schema(obj{"query":str,"path":str,"limit":num,"budget_bytes":obj{"type":"integer","minimum":1024,"maximum":28000}},"query")),
+		tool("project_map","Summarize indexed source files, classes and methods by root and script module.",schema(obj{"path":str,"limit":num})),
+	}
+}

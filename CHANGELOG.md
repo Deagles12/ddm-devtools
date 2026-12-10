@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0-dev (unreleased)
+
+- Add `review_diff` MCP/CLI for bounded HEAD-to-working-tree class and method declaration differences and lexical reference candidates.
+
+- Expand advisory callsite inference to direct fields, explicit `this.field` and possible implicit `this`, preserving local and parameter shadowing.
+
+- Add local `benchmark` CLI with repeated single/parallel scans, metadata reuse, median timings and warm tool response bytes; no inferred LLM savings.
+- Scope decision: no multi-workspace daemon or AgentForge-specific integration.
+
+- Add bounded MCP pending requests, responsive cancellation notifications, cooperative cancellation in context/symbol discovery and Git status, and cancellation-aware daemon HTTP requests. Running non-cooperative operations may finish silently.
+
+- Parse changed source files using up to four bounded workers with stable results; explicitly requested refreshes bypass the automatic freshness window.
+
+- Separate refresh writer from the query mutex; keep the last published index readable during scans and cache writes, preserve watcher invalidations, and report refresh activity.
+
+- Add ranked fuzzy `search_symbols` with class/path filters, pagination and bounded JSON pages.
+
+- Process up to four concurrent MCP calls with a synchronized response writer, serialize metric file writes, deduplicate repeated context references and run Linux race detection in CI.
+- Add `asset_audit` for quoted local asset paths with explicit PBO prefix, external-reference distinction and case-collision diagnostics.
+- Add `resolve_callsite` for simple receiver-type candidates and indexed method signatures; unsupported cases remain unresolved.
+- Add `impact_analysis` for transitive explicit inheritance and lexical method references; add `diagnose_log` for bounded source correlation with ambiguity reporting.
+- Add `validate_changed` (fixed read-only Git status) and static `release_check`; external release evidence remains mandatory.
+- Add bounded lexical `get_context` and `project_map` MCP/CLI commands.
+- Reuse lexer tokens for declaration and reference indexing.
+- Apply per-file deltas to affected lookup buckets, and skip bucket updates when a metadata scan finds no changes. Full filesystem scans and cache snapshot writes still occur.
+- Reuse authenticated loopback HTTP connections.
+- Add context ranking, output budget, scope and index replacement regression tests and a microbenchmark.
+
+
 ## 0.3.1
 
 - Recognize Enforce Script `extends` inheritance as well as colon syntax. Invalidate previous cache via version bump.
