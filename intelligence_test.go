@@ -29,7 +29,9 @@ func TestDiagnoseLogSourceCorrelation(t *testing.T){
 	v,err:=e.diagnoseLog(Args{Path:log})
 	if err!=nil{t.Fatal(err)}
 	rows:=v["events"].([]obj)
-	if len(rows)!=2||rows[0]["source_status"]!="matched_path_candidate"||rows[0]["source_file"]!=p||rows[0]["reported_line"]!=3||rows[1]["source_status"]!="not_indexed"{t.Fatal(rows)}
+	canonicalPath,err:=canonical(p)
+	if err!=nil{t.Fatal(err)}
+	if len(rows)!=2||rows[0]["source_status"]!="matched_path_candidate"||rows[0]["source_file"]!=canonicalPath||rows[0]["reported_line"]!=3||rows[1]["source_status"]!="not_indexed"{t.Fatal(rows)}
 	if _,ok:=rows[0]["source"];!ok{t.Fatal(rows[0])}
 	put(t,filepath.Join(r,"duplicate","scripts","4_World","Market.c"),"class Other {}")
 	e.invalidate()
