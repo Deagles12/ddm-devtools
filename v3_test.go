@@ -55,12 +55,13 @@ func TestV3DaemonAuthAndFence(t *testing.T){
  if json.Unmarshal(w.Body.Bytes(),&response)!=nil||response.Error==""{t.Fatal(w.Body)}
 }
 func TestV3WatcherInvalidates(t *testing.T){
- e,r:=fixture(t);e.refresh(false)
+ e,_:=fixture(t);e.refresh(false)
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
- events:=make(chan struct{},1);go e.watchIndex(ctx,events,time.Hour)
- put(t,filepath.Join(r,"new.c"),"class Fresh {}");events<-struct{}{}
+ events:=newWatchQueue();go e.watchIndex(ctx,events,time.Hour)
+ p:=filepath.Join(e.roots[0],"new.c")
+ put(t,p,"class Fresh {}");events.add([]string{p},false,false)
  deadline:=time.Now().Add(3*time.Second)
- for time.Now().Before(deadline){if e.stats()["classes"]==4{return};time.Sleep(30*time.Millisecond)}
+ for time.Now().Before(deadline){stats:=e.stats();if stats["classes"]==4&&stats["path_refreshes"]==1{return};time.Sleep(30*time.Millisecond)}
  t.Fatal("watch invalidation did not refresh")
 }
 
