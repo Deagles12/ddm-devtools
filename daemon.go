@@ -32,9 +32,12 @@ func (e *Engine) daemonConfig()(string,string,string,error){
  address:=fmt.Sprintf("127.0.0.1:%d",30000+int(binary.BigEndian.Uint16(h[16:18]))%20000)
  return filepath.Join(dir,"daemon",key+".json"),address,key,nil
 }
-func daemonHTTPClient()*http.Client{
- return &http.Client{Timeout:60*time.Second,Transport:&http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:500*time.Millisecond}).DialContext,DisableKeepAlives:true},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+var sharedDaemonClient = &http.Client{
+ Timeout: 60*time.Second,
+ Transport: &http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:500*time.Millisecond}).DialContext,MaxIdleConns:16,MaxIdleConnsPerHost:8,IdleConnTimeout:15*time.Second},
+ CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},
 }
+func daemonHTTPClient()*http.Client { return sharedDaemonClient }
 func (e *Engine) dispatch(name string,a Args)(any,error){
  if !e.persist{return e.call(name,a)}
  file,address,key,err:=e.daemonConfig();if err!=nil{return e.call(name,a)}

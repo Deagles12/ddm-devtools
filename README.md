@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 15 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
+DDM DevTools exposes 17 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required.
 
 ### Codex and OpenCode
 
@@ -192,6 +192,8 @@ All tools are read-only with respect to project files. Index refreshes and diagn
 
 | Tool | Key arguments | Purpose |
 | :--- | :--- | :--- |
+| `get_context` | `query`, `path`, `limit`, `budget_bytes` | Rank matching symbols and return bounded, deduplicated source excerpts and lexical references. |
+| `project_map` | `path`, `limit` | Summarize indexed files, classes and methods by root and module. |
 | `refresh_index` | `force` | Scan source files; force a full reparse if requested. |
 | `index_stats` | — | Report roots, indexed files, classes, methods, references, cache and skipped files. |
 | `find_class` | `query`, `exact`, `limit` | Search class names and return source locations. |
@@ -229,6 +231,10 @@ The following is the `arguments` payload for an MCP `tools/call` request targeti
 
 Use narrow queries, small result limits and source line ranges. The serialized MCP tool result is capped at 32,000 bytes; reduce the limit or number of jobs if the server reports an oversized result. Source reads return at most 200 lines and have an additional output-size limit.
 
+### Context-first agent workflow
+
+Start broad symbol discovery with `get_context`, then verify relevant declarations with `read_source` and `check_call`. The optional `budget_bytes` is an exact serialized JSON size cap (1024–28000), not a token estimate. `project_map` summarizes workspace coverage. Search is lexical, not semantic or embedding-based.
+
 ## CLI reference
 
 The CLI returns structured JSON for inspection commands. Each invocation starts a new process; supported commands can reuse a matching shared daemon.
@@ -260,6 +266,7 @@ The CLI returns structured JSON for inspection commands. Each invocation starts 
 | `find-class`, `find-method`, `describe` | Search and inspect declarations |
 | `inheritance`, `dependencies`, `check-method` | Inspect class relationships and inherited methods |
 | `find-references`, `check-call`, `validate-enforce` | Advisory reference and signature checks |
+| `get-context`, `project-map` | Ranked context and project inventory |
 | `read`, `audit`, `logs` | Read source, audit a directory or analyze a log file |
 | `mcp`, `daemon`, `ui` | Start the MCP server, shared index daemon or local dashboard |
 

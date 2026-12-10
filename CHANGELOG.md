@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0-dev (unreleased)
+
+- Add bounded lexical `get_context` and `project_map` MCP/CLI commands.
+- Reuse lexer tokens for declaration and reference indexing.
+- Skip lookup-map rebuilds when a metadata scan finds no changed or removed files; full filesystem scans still occur.
+- Reuse authenticated loopback HTTP connections.
+- Add context ranking, output budget, scope and index replacement regression tests and a microbenchmark.
+
+
 ## 0.3.1
 
 - Recognize Enforce Script `extends` inheritance as well as colon syntax. Invalidate previous cache via version bump.

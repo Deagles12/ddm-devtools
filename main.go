@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.3.1"
+const version = "0.4.0-dev"
 const maxFile = 8 << 20
 const maxLog = 32 << 20
 const maxFiles = 100000
@@ -68,6 +68,7 @@ type Engine struct {
 	methods              map[string][]Class
 	refs map[string][]CallRef
 	last                 time.Time
+	indexReady           bool
 	hits, reads, lookups int
 	skipped              int
 	problems             []string
@@ -321,6 +322,9 @@ func parseMethods(t []Token, start, end int) []Method {
 }
 func parseScript(s, path, root string) ([]Class, []Finding) {
 	t, issues := lex(s)
+	return parseTokens(t, issues, path, root)
+}
+func parseTokens(t []Token, issues []Finding, path, root string) ([]Class, []Finding) {
 	issues = append(issues, delimiters(t)...)
 	var classes []Class
 	for i := 0; i+1 < len(t); i++ {
@@ -437,8 +441,9 @@ func (e *Engine) refresh(force bool) obj {
 				e.skipped++
 				return nil
 			}
-			cls, issues := parseScript(string(b), a, root)
-			refs, truncated := indexCalls(string(b), a, cls)
+			tokens, lexIssues := lex(string(b))
+			cls, issues := parseTokens(tokens, lexIssues, a, root)
+			refs, truncated := indexCallTokens(tokens, a, cls)
 			next[a] = Entry{Size: st.Size(), Mod: st.ModTime(), Classes: cls, Issues: issues, Refs: refs, RefsTruncated: truncated}
 			e.reads++
 			return nil
@@ -447,7 +452,18 @@ func (e *Engine) refresh(force bool) obj {
 			e.problems = append(e.problems, err.Error())
 		}
 	}
+	// Cache loads initially populate entries but not the lookup maps.
+	unchanged := !force && e.indexReady && previousCount == len(next) && e.reads == previousReads
+	if unchanged {
+		for p := range next {
+			if _, ok := e.entries[p]; !ok { unchanged = false; break }
+		}
+	}
 	e.entries = next
+	if unchanged {
+		e.last = time.Now()
+		return e.statsLocked(true, time.Since(start))
+	}
 	if e.persist && (force || previousCount != len(next) || e.reads != previousReads) {
 		e.saveCache()
 	}
@@ -470,6 +486,7 @@ func (e *Engine) refresh(force bool) obj {
 			}
 		}
 	}
+	e.indexReady = true
 	e.last = time.Now()
 	return e.statsLocked(true, time.Since(start))
 }
@@ -893,6 +910,7 @@ type Args struct {
 	Jobs  []Job  `json:"jobs"`
 	Argc *int `json:"argc"`
 	ArgumentTypes []string `json:"argument_types"`
+	BudgetBytes int `json:"budget_bytes"`
 }
 type Job struct {
 	Name      string          `json:"name"`
@@ -905,6 +923,10 @@ func (e *Engine) call(name string, a Args) (result any, err error) {
 		defer func() { recordMetric(name, start, result, err) }()
 	}
 	switch name {
+	case "get_context":
+		return e.getContext(a)
+	case "project_map":
+		return e.projectMap(a)
 	case "find_references":
 		return e.findReferences(a.Query,a.Limit,a.Path)
 	case "check_call":
@@ -983,7 +1005,7 @@ func toolsList() []obj {
 	str := obj{"type": "string"}
 	num := obj{"type": "integer", "minimum": 1, "maximum": 100}
 	boolean := obj{"type": "boolean"}
-	return append(semanticTools(), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
+	return append(append(semanticTools(), contextTools()...), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
 }
 func compactResult(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -1079,7 +1101,7 @@ func (r *rootsFlag) Set(v string) error { *r = append(*r, v); return nil }
 func printJSON(v any)                   { enc := json.NewEncoder(os.Stdout); enc.SetIndent("", "  "); enc.Encode(v) }
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|daemon|mcp|index|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
+		fmt.Println("DDM DevTools " + version + "\nUsage: ddm-devtools <doctor|discover|ui|daemon|mcp|index|get-context|project-map|find-class|find-method|find-references|describe|inheritance|dependencies|check-method|check-call|validate-enforce|audit|logs|read> [--root PATH] [--query NAME] [--path PATH] [--limit N]\nUse repeatable --root for vanilla sources and mod projects. MCP requires explicit roots.")
 		return
 	}
 	cmd := os.Args[1]
@@ -1094,6 +1116,7 @@ func main() {
 	p := flags.String("path", ".", "File or directory")
 	cl := flags.String("class", "", "Class filter")
 	n := flags.Int("limit", 20, "Maximum results (1-100)")
+	budget := flags.Int("budget-bytes", 12000, "Maximum JSON bytes for get-context (1024-28000)")
 	from := flags.Int("from", 1, "First line")
 	to := flags.Int("to", 0, "Last line")
 	exact := flags.Bool("exact", false, "Exact match")
@@ -1153,7 +1176,7 @@ func main() {
 		printJSON(obj{"version": version, "os": runtime.GOOS, "cpu_threads": runtime.NumCPU(), "initial_index": cold, "cold_index": cold, "warm_100_lookups_ms": float64(time.Since(start).Microseconds()) / 1000, "lookup_count": e.stats()["lookups"], "note": "Initial index may reuse disk cache. Warm lookup uses RAM; no comparison to actual AI agent runtime"})
 		return
 	}
-	names := map[string]string{"find-references":"find_references","check-call":"check_call","validate-enforce":"validate_enforce","dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
+	names := map[string]string{"get-context":"get_context","project-map":"project_map","find-references":"find_references","check-call":"check_call","validate-enforce":"validate_enforce","dependencies": "dependencies", "check-method": "check_method", "index": "refresh_index", "find-class": "find_class", "find-method": "find_method", "describe": "describe_class", "inheritance": "inheritance", "audit": "audit_mod", "logs": "analyze_logs", "read": "read_source"}
 	name, ok := names[cmd]
 	if !ok {
 		fmt.Fprintln(os.Stderr, "unknown command", cmd)
@@ -1162,7 +1185,7 @@ func main() {
 	if *cl == "" && (cmd == "describe" || cmd == "inheritance") {
 		*cl = *q
 	}
-	a := Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact}
+	a := Args{Query: *q, Class: *cl, Path: *p, Limit: *n, From: *from, To: *to, Exact: *exact, BudgetBytes: *budget}
 	if *argc >= 0 { a.Argc = argc }; if *argTypes != "" { a.ArgumentTypes = strings.Split(*argTypes,",") }
 	v, err := e.dispatch(name, a)
 	if err != nil {
