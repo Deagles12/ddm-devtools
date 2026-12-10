@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 24 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required. Up to four independent tool requests can execute concurrently; JSON-RPC responses are serialized and matched by request ID, not arrival order.
+DDM DevTools exposes 25 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required. Up to four independent tool requests can execute concurrently; JSON-RPC responses are serialized and matched by request ID, not arrival order.
 
 ### Codex and OpenCode
 
@@ -415,3 +415,5 @@ Run `ddm-devtools benchmark --root <mod> --auto-vanilla --trials 5 --query ItemB
 Project scope remains explicit ordered roots. Multi-workspace daemon and AgentForge-specific integration are excluded from the roadmap.
 
 Callsite inference also recognizes simple fields declared in the enclosing class, `this.field.Method()` and possible implicit `this` calls. Inherited fields and global function resolution remain unsupported; an implicit receiver is only a candidate.
+
+`review_diff` / `review-diff --path <repo>` compares changed Enforce class and method declarations in the working tree against a pinned Git HEAD. It reports added and removed signatures and bounded lexical reference candidates. Staged-only content, fields, globals and macro expansion are not compared. Existing HEAD is required; no Git writes or external diff drivers are used.

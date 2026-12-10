@@ -45,3 +45,5 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 - After editing, explicitly await `refresh_index` before validating or relying on new symbols. Concurrent lookups can read the last published index while a refresh is in progress; check `index_stats.refresh_in_progress` when freshness matters.
 
 - For `resolve_callsite`, distinguish `declared_field`, `explicit_this_field` and `implicit_this_candidate`. The last can also refer to a global function; verify before assuming member dispatch.
+
+- Before committing API changes, use `review_diff` on the configured Git root and inspect removed signatures and lexical reference candidates. It compares HEAD to working-tree source, not a separately staged snapshot; run actual compilation and tests before declaring compatibility.

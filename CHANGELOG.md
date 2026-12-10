@@ -2,6 +2,8 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add `review_diff` MCP/CLI for bounded HEAD-to-working-tree class and method declaration differences and lexical reference candidates.
+
 - Expand advisory callsite inference to direct fields, explicit `this.field` and possible implicit `this`, preserving local and parameter shadowing.
 
 - Add local `benchmark` CLI with repeated single/parallel scans, metadata reuse, median timings and warm tool response bytes; no inferred LLM savings.
