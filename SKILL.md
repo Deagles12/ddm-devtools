@@ -39,3 +39,5 @@ Apply this release gate to every new or updated DayZ mod before declaring a buil
 - Use `resolve_callsite` with the source file and `from` line when a call's receiver type is uncertain. Treat inferred types as candidates and verify the actual declarations, especially for modded classes and unsupported expressions.
 
 - Use `asset_audit` on the actual source directory of an addon with its explicitly known virtual PBO prefix (not a guessed prefix). External paths are not verified; use official DayZ tools for binary asset and runtime checks.
+
+- If an exact lookup returns nothing, use `search_symbols` for spelling candidates; follow `next_offset` only when necessary and verify exact signatures before editing.

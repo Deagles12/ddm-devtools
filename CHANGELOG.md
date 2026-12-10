@@ -2,6 +2,8 @@
 
 ## 0.4.0-dev (unreleased)
 
+- Add ranked fuzzy `search_symbols` with class/path filters, pagination and bounded JSON pages.
+
 - Process up to four concurrent MCP calls with a synchronized response writer, serialize metric file writes, deduplicate repeated context references and run Linux race detection in CI.
 - Add `asset_audit` for quoted local asset paths with explicit PBO prefix, external-reference distinction and case-collision diagnostics.
 - Add `resolve_callsite` for simple receiver-type candidates and indexed method signatures; unsupported cases remain unresolved.

@@ -107,7 +107,7 @@ The `discover` command checks common Steam libraries, DayZ Tools, extracted scri
 
 ## Agent integration
 
-DDM DevTools exposes 23 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required. Up to four independent tool requests can execute concurrently; JSON-RPC responses are serialized and matched by request ID, not arrival order.
+DDM DevTools exposes 24 read-only MCP tools over JSON-RPC stdio. The agent launches the executable as a local process; no remote MCP endpoint is required. Up to four independent tool requests can execute concurrently; JSON-RPC responses are serialized and matched by request ID, not arrival order.
 
 ### Codex and OpenCode
 
@@ -192,6 +192,7 @@ All tools are read-only with respect to project files. Index refreshes and diagn
 
 | Tool | Key arguments | Purpose |
 | :--- | :--- | :--- |
+| `search_symbols` | `query`, `kind`, `class`, `path`, `limit`, `offset`, `budget_bytes` | Ranked exact, prefix, substring and fuzzy symbol search with bounded pages. |
 | `asset_audit` | `path`, `prefix`, `limit` | Check local quoted asset references using an explicit virtual PBO prefix; external paths remain unverified. |
 | `resolve_callsite` | `path`, `from`, `query`, `limit` | Inspect calls on a source line and infer simple receiver candidates. |
 | `impact_analysis` | `class`, `query`, `path`, `limit` | Trace explicit descendants and lexical method-reference candidates. |
@@ -399,3 +400,7 @@ The executable is unsigned. The generated SHA-256 manifest checks package consis
 ---
 
 <p align="center"><strong>DDM DevTools</strong> · Developed by <a href="https://github.com/Deagles12">Deagles</a></p>
+
+### Searching imperfect API names
+
+Use `ddm-devtools search-symbols --root <mod> --auto-vanilla --query GetQuantaty --kind method --limit 10 --budget-bytes 4000`. Pass `--offset` equal to `next_offset` for the next page. Offsets remain stable only while the index is unchanged. Verify fuzzy matches before editing.
