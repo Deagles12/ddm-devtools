@@ -57,6 +57,18 @@ The new version is designed to reduce redundant tool calls and unnecessary conte
 
 ## Quick start
 
+### Portable Windows x64 preview
+
+Extract the entire archive. Compare its SHA-256 with the release checksum before running. No Go installation is required to run the binary.
+
+```powershell
+.\ddm-devtools.exe search-symbols --root .\examples --query GetQuantity
+# Optional: install and register with Codex/OpenCode CLIs found on PATH.
+.\install.ps1 -Roots @('D:\git\my-dayz-mod') -RegisterInstalled
+```
+
+Use PowerShell 7. Registration writes client settings; omit the switch for CLI + skill only. OpenCode configuration is serialized as JSON (comments are not preserved); use manual registration for customized JSONC. To package from source, run `./portable.ps1` with Go installed. The archive includes Go notices, not vanilla game assets or a new license for the project's code.
+
 ### 1. Install from source
 
 Requirements: Windows x64, Go 1.23+, PowerShell 7, Git and a local DayZ mod source directory.
@@ -102,7 +114,7 @@ Restart your client after installation. Codex users can check registration with 
 <summary>Manual Codex registration</summary>
 
 ```powershell
-codex mcp add ddm-devtools -- $exe mcp --root $root --auto-vanilla
+codex mcp add ddm-devtools "--" $exe mcp --root $root --auto-vanilla
 ```
 
 </details>
@@ -179,6 +191,8 @@ Set `$dist` to your release directory and `$workshopId` to the confirmed existin
 The preflight never claims release readiness without external evidence. Build, cryptographic signing verification, runtime QA and publication remain `NOT_TESTED` when not performed by official tools.
 
 ## Performance
+
+**Shared-prefix microbenchmark** (Windows x64, Ryzen 5 5600X, Go 1.27.4, medians of three runs; 10,000 synthetic symbols). Compared with `fb5dbe6` using the identical `optimization_test.go`, lexicon build took 25.10 vs 21.79 ms (both ~18 MB allocated). Candidate lookup including ranking took 4.62 vs 3.48 ms, with 873,272 vs 0 allocated bytes per operation. These are not full project indexing, process memory, or game FPS measurements. Run `go test -run '^$' -bench SharedPrefix -benchmem -benchtime=500ms -count=3`. MCP now emits literal operators: the JSON text for `a < b && b > c` is 16 instead of 36 bytes, not a model token count.
 
 ### Architectural improvements
 

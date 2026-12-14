@@ -1,5 +1,6 @@
 *.exe
 *.zip
+*.zip.sha256
 *.bundle
 SHA256SUMS.txt
 *.bak
@@ -15,3 +16,4 @@ SHA256SUMS.txt
 *.sqlite
 *.sqlite3
 *.log
+.work/
