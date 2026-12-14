@@ -1175,14 +1175,18 @@ func toolsList() []obj {
 	return append(append(append(append(append(append(append(append(semanticTools(), contextTools()...), workflowTools()...), intelligenceTools()...), callsiteTools()...), assetTools()...), symbolTools()...), reviewTools()...), []obj{tool("dependencies", "Find explicit base and child classes.", schema(obj{"class": str, "limit": num}, "class")), tool("check_method", "Check indexed class and base method declarations; not compiler validation.", schema(obj{"class": str, "query": str}, "class", "query")), tool("refresh_index", "Refresh the local Enforce source index; force=true reparses every file.", schema(obj{"force": boolean})), tool("index_stats", "Report cached files, classes, methods and index refresh state.", schema(obj{})), tool("find_class", "Search class names with source locations, module and base. Exact matches ranked first.", schema(obj{"query": str, "limit": num, "exact": boolean}, "query")), tool("find_method", "Search method signatures and source locations, optionally restricting class.", schema(obj{"query": str, "class": str, "limit": num, "exact": boolean}, "query")), tool("describe_class", "List declarations and method signatures for an exact class name.", schema(obj{"class": str, "limit": num}, "class")), tool("inheritance", "Follow explicit base declarations; modded load order not inferred.", schema(obj{"class": str, "limit": num}, "class")), tool("read_source", "Read at most 200 numbered UTF-8 lines within an allowed root.", schema(obj{"path": str, "from": obj{"type": "integer", "minimum": 1}, "to": obj{"type": "integer", "minimum": 1}}, "path")), tool("audit_mod", "Heuristic read-only delimiter/XML/packaging checks; not an Enforce compiler.", schema(obj{"path": str, "limit": num}, "path")), tool("analyze_logs", "Group repeated error/warning lines with counts and source line numbers.", schema(obj{"path": str, "limit": num}, "path")), tool("batch", "Execute up to 16 independent read-only requests, concurrency capped at four.", schema(obj{"jobs": obj{"type": "array", "minItems": 1, "maxItems": 16, "items": schema(obj{"name": str, "arguments": obj{"type": "object"}}, "name", "arguments")}}, "jobs"))}...)
 }
 func compactResult(v any) (string, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
+	// MCP embeds this JSON in a text field, not HTML. Preserve source operators.
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
-	if len(b) <= 32000 {
-		return string(b), nil
+	result := strings.TrimSuffix(buf.String(), "\n")
+	if len(result) <= 32000 {
+		return result, nil
 	}
-	return "", fmt.Errorf("result exceeds 32000 bytes (%d); retry with smaller limits or fewer batch jobs", len(b))
+	return "", fmt.Errorf("result exceeds 32000 bytes (%d); retry with smaller limits or fewer batch jobs", len(result))
 }
 func (e *Engine) mcp() {
 	if err := e.serveMCP(os.Stdin, os.Stdout); err != nil {

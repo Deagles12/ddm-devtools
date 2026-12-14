@@ -1,15 +1,22 @@
 param(
     [string[]]$Roots = @((Get-Location).Path),
+    [switch]$RegisterInstalled,
     [switch]$RegisterCodex,
     [switch]$RegisterOpenCode,
     [switch]$FetchVanilla
 )
 $ErrorActionPreference = 'Stop'
+if ($RegisterInstalled) {
+    $RegisterCodex = $RegisterCodex -or [bool](Get-Command codex -ErrorAction SilentlyContinue)
+    $RegisterOpenCode = $RegisterOpenCode -or [bool](Get-Command opencode -ErrorAction SilentlyContinue)
+    if (!$RegisterCodex -and !$RegisterOpenCode) { Write-Warning 'No supported MCP clients found on PATH; installing CLI and skill only.' }
+}
+if ($RegisterOpenCode -and $PSVersionTable.PSVersion.Major -lt 7) { throw 'OpenCode registration requires PowerShell 7.' }
 $resolved = @()
 foreach ($root in $Roots) {
     $item = Get-Item -LiteralPath $root -ErrorAction Stop
     if (-not $item.PSIsContainer) { throw "Not a directory: $root" }
-    $resolved += $item.FullName
+    if ($resolved -notcontains $item.FullName) { $resolved += $item.FullName }
 }
 $source = Join-Path $PSScriptRoot 'ddm-devtools.exe'
 $expected = ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SHA256SUMS.txt') -TotalCount 1) -split '\s+')[0]
@@ -34,7 +41,7 @@ if ($RegisterCodex) {
     $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $cfg = Join-Path $codexHome 'config.toml'
     if (Test-Path -LiteralPath $cfg) { Copy-Item -LiteralPath $cfg -Destination "$cfg.ddm-$stamp.bak" }
-    & codex mcp add ddm-devtools -- $exe @mcpArgs
+    & codex mcp add ddm-devtools "--" $exe @mcpArgs
     if ($LASTEXITCODE -ne 0) { throw 'Codex registration failed; inspect the backup and codex mcp list.' }
 }
 $entry = @{type='local';command=@($exe)+$mcpArgs;enabled=$true}
@@ -54,7 +61,11 @@ if ($RegisterOpenCode) {
     if (!$config.Contains('mcp')) { $config['mcp'] = @{} }
     if ($config['mcp'] -isnot [System.Collections.IDictionary]) { throw 'OpenCode mcp must be an object.' }
     $config['mcp']['ddm-devtools'] = $entry
-    $config | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $cfg -Encoding utf8
+    # Finish serialization before touching the live file. Avoid partially written JSON.
+    $payload = $config | ConvertTo-Json -Depth 100 -WarningAction Stop
+    $tmp = "$cfg.ddm-$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($tmp, $payload)
+    [IO.File]::Move($tmp, $cfg, $true)
 }
 $skill = Join-Path $env:USERPROFILE '.agents\skills\ddm-devtools'
 New-Item -ItemType Directory -Path $skill -Force | Out-Null

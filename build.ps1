@@ -1,6 +1,7 @@
 param(
  [string[]]$Roots = @((Get-Location).Path),
  [switch]$Install,
+ [switch]$RegisterInstalled,
  [switch]$RegisterCodex,
  [switch]$RegisterOpenCode,
  [switch]$FetchVanilla
@@ -21,5 +22,5 @@ try {
  } finally { $env:GOOS=$oldOS; $env:GOARCH=$oldArch; $env:CGO_ENABLED=$oldCGO }
  $hash=(Get-FileHash -LiteralPath ddm-devtools.exe -Algorithm SHA256).Hash.ToLowerInvariant()
  "$hash  ddm-devtools.exe" | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii
- if ($Install) { & .\install.ps1 -Roots $Roots -RegisterCodex:$RegisterCodex -RegisterOpenCode:$RegisterOpenCode -FetchVanilla:$FetchVanilla }
+ if ($Install) { & .\install.ps1 -Roots $Roots -RegisterInstalled:$RegisterInstalled -RegisterCodex:$RegisterCodex -RegisterOpenCode:$RegisterOpenCode -FetchVanilla:$FetchVanilla }
 } finally { Pop-Location }

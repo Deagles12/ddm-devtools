@@ -47,7 +47,10 @@ func TestWatchQueueCoalescesWithoutLosingPaths(t *testing.T){
 }
 
 func TestWatchPathRefreshMatchesFull(t *testing.T){
-	e,r:=fixture(t)
+	e,_:=fixture(t)
+	// Notifications originate at the canonical watcher root. TempDir may
+	// use a short Windows alias, which intentionally triggers reconciliation.
+	r:=e.roots[0]
 	p:=filepath.Join(r,"changed.c")
 	old:=filepath.Join(r,"removed.c")
 	put(t,p,"class Before { void OldMethod() {} }")

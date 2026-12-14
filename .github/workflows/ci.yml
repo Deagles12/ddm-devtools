@@ -1,5 +1,7 @@
 name: CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -16,3 +18,8 @@ jobs:
         run: go test -race ./...
       - run: go vet ./...
       - run: go build .
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./portable.ps1
+          pwsh -NoProfile -File ./test-install.ps1
