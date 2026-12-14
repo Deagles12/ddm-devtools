@@ -374,6 +374,10 @@ Current priorities are deeper advisory Enforce analysis, Git regression checks, 
 
 See [CHANGELOG.md](CHANGELOG.md) for implementation history and [SKILL.md](SKILL.md) for agent guidance.
 
+## Distribution and security
+
+DDM DevTools indexes locally installed or separately obtained DayZ source files; do not include proprietary game scripts or assets in public contributions. Keep API tokens, private project paths and logs out of issues and sample configurations. The MCP server is intended for local, trusted clients. Report suspected vulnerabilities privately to the maintainer.
+
 ## Resources
 
 [DayZ Modding Basics](https://community.bistudio.com/wiki/DayZ:Modding_Basics) · [Enforce Script](https://community.bistudio.com/wiki/Enscript) · [Official DayZ scripts](https://github.com/BohemiaInteractive/DayZ-Script-Diff) · [Model Context Protocol](https://modelcontextprotocol.io/)
