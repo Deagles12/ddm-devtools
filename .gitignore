@@ -3,3 +3,15 @@
 *.bundle
 SHA256SUMS.txt
 *.bak
+
+# Local credentials and runtime data
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+*.biprivatekey
+*.sqlite
+*.sqlite3
+*.log
