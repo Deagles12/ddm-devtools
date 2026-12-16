@@ -1,18 +1,17 @@
 # Experimental DDM Rust core
 
-Keep the installed Go release for normal use. The branch adds a reusable library and an experimental stdio host. The [measurement report](BENCHMARKS.md) explains why this experiment is opt-in.
+Keep the installed Go release for normal use. The repository includes a reusable Rust library and an experimental stdio host. The [measurement report](BENCHMARKS.md) explains why this experiment is opt-in.
 
 ## Build and run on Windows
 
-From the repository root with Go, stable Rust and Python 3 installed, run the following PowerShell commands.
+From the repository root with a current stable Rust toolchain installed, run the following PowerShell commands.
 
 ```powershell
 cargo build --manifest-path rust/Cargo.toml --release --locked
-go build -o rust/target/release/ddm-go.exe .
 rust/target/release/ddm-core.exe mcp --root .\examples --no-cache
 ```
 
-Configure the client with the absolute path to `ddm-core.exe` and the same arguments. The explicit-root, no-cache MCP mode runs without a Go companion. Keep the matching `ddm-go.exe` beside it only if using Go-backed CLI, daemon, automatic-root or persistent-cache modes. On Unix omit the executable suffixes. Returning the client to its original Go executable reverts the experiment. Existing packaging and installers are unchanged.
+Configure the client with the absolute path to `ddm-core.exe` and the same arguments. The explicit-root, no-cache MCP mode runs without a Go companion. Keep the matching `ddm-go.exe` beside it only if using Go-backed CLI, daemon, automatic-root or persistent-cache modes. To build that optional companion, install Go and run `go build -o rust/target/release/ddm-go.exe .` from the repository root. On Unix omit the executable suffixes. Returning the client to its original Go executable reverts the experiment. Existing packaging and installers are unchanged.
 
 ## Execution and compatibility
 

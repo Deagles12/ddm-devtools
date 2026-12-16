@@ -2,7 +2,7 @@
 
 **Local DayZ source intelligence for mod developers and AI coding agents.**
 
-This branch contains an [opt-in Rust core](rust/README.md) and [Go versus Rust benchmarks](rust/BENCHMARKS.md). The default installation continues to use Go.
+The default installation uses Go. An [opt-in Rust MCP server](#try-the-rust-mcp-server) is available from the main branch, with all 25 MCP tools running natively in explicit-root, no-cache mode.
 
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 ![Platform](https://img.shields.io/badge/Windows-x64-2563EB?style=flat-square)
@@ -14,7 +14,7 @@ This branch contains an [opt-in Rust core](rust/README.md) and [Go versus Rust b
 
 DDM DevTools gives Codex, OpenCode and other local MCP clients access to indexed DayZ Enforce Script sources. Instead of repeatedly searching entire mod and vanilla trees, an agent can retrieve relevant declarations, signatures, source snippets, references and diagnostics as compact JSON.
 
-It is a standalone Go executable with no third-party Go dependencies, no required LLM, no API key and no cloud service. Project access is read-only.
+The default build is a standalone Go executable with no third-party Go dependencies. Neither implementation requires an LLM, API key or cloud service. Project access is read-only.
 
 > **Development preview:** 0.5.0-dev is the current development preview, including the semantic engine and context-efficiency improvements. It is not a stable release.
 
@@ -56,6 +56,17 @@ The agent can use `get_context`, `search_symbols`, `check_call`, `read_source` a
 The new version is designed to reduce redundant tool calls and unnecessary context, improve API discovery, and avoid blocking all readers during indexing. Four workers are a concurrency limit, not proof of a fourfold speedup.
 
 **Verification:** the optimized source revision [`f307c07`](https://github.com/Deagles12/ddm-devtools/commit/f307c077f7a17091e39297c8ec8e0fe43f0e02f1) passed [CI](https://github.com/Deagles12/ddm-devtools/actions/runs/48617352394): Windows/Linux tests, vet and build, plus Linux race detection. See the live CI badge for the current revision.
+
+## Try the Rust MCP server
+
+From the repository root, with a current stable Rust toolchain installed:
+
+```powershell
+cargo build --release --locked --manifest-path rust/Cargo.toml
+.\rust\target\release\ddm-core.exe mcp --root .\examples --no-cache
+```
+
+For your MCP client, use the absolute executable path and replace `examples` with your local mod sources. Repeat `--root` to include other source directories. This mode does not need a Go companion. Keep the default Go build for the installer, daemon, persistent cache, automatic root discovery and other CLI commands. See the [Rust setup and compatibility guide](rust/README.md).
 
 ## Quick start
 
@@ -193,6 +204,20 @@ Set `$dist` to your release directory and `$workshopId` to the confirmed existin
 The preflight never claims release readiness without external evidence. Build, cryptographic signing verification, runtime QA and publication remain `NOT_TESTED` when not performed by official tools.
 
 ## Performance
+
+### Go vs. Rust on Windows
+
+Median of three alternating runs on the same Windows PC, using 1,200 synthetic files (12,000 classes and 24,000 methods). Lower is better.
+
+| Measure | Go | Rust | Change |
+| --- | ---: | ---: | ---: |
+| Cold index refresh | 901 ms | 118 ms | 7.7x faster |
+| Process RSS after searching | 60.3 MiB | 31.6 MiB | 48% less |
+| First symbol search after indexing | 2.41 ms | 0.88 ms | 63% less time |
+| First `validate_enforce` after indexing | 2.94 ms | 2.70 ms | 8% less time |
+| Exact class lookup | 0.096 ms | 0.103 ms | 7% more time |
+
+These are tool benchmarks, not in-game FPS or production mod measurements. RSS is a snapshot, not peak memory. See the [benchmark method and earlier five-run results](rust/BENCHMARKS.md).
 
 **Shared-prefix microbenchmark** (Windows x64, Ryzen 5 5600X, Go 1.27.4, medians of three runs; 10,000 synthetic symbols). Compared with `fb5dbe6` using the identical `optimization_test.go`, lexicon build took 25.10 vs 21.79 ms (both ~18 MB allocated). Candidate lookup including ranking took 4.62 vs 3.48 ms, with 873,272 vs 0 allocated bytes per operation. These are not full project indexing, process memory, or game FPS measurements. Run `go test -run '^$' -bench SharedPrefix -benchmem -benchtime=500ms -count=3`. MCP now emits literal operators: the JSON text for `a < b && b > c` is 16 instead of 36 bytes, not a model token count.
 
