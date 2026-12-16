@@ -1,5 +1,6 @@
 use super::{parser, references::Reference, Class, Index, MAX_FILE};
 use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -14,8 +15,11 @@ pub(super) struct Source {
     pub path: PathBuf,
     len: u64,
     modified: SystemTime,
-    classes: Vec<Arc<Class>>,
-    pub refs: Vec<Reference>,
+    pub classes: Vec<Arc<Class>>,
+    pub hash: [u8; 32],
+    pub regions: Vec<Vec<Option<parser::Region>>>,
+    pub relative: String,
+    pub refs: Box<[Reference]>,
     truncated: bool,
 }
 
@@ -33,6 +37,7 @@ fn skip(path: &Path) -> bool {
 fn read(
     path: &Path,
     root: &Path,
+    first_root: &Path,
     previous: Option<&Arc<Source>>,
 ) -> io::Result<(Arc<Source>, bool)> {
     if dunce::canonicalize(path)? != path || !path.starts_with(root) {
@@ -57,8 +62,8 @@ fn read(
         .read_to_end(&mut bytes)?;
     let source = std::str::from_utf8(&bytes)
         .map_err(|_| io::Error::other("unreadable, oversized or non-UTF-8 source"))?;
-    let (classes, refs, truncated) =
-        parser::parse_file(source, &path.to_string_lossy(), &root.to_string_lossy());
+    let (classes, refs, truncated, regions) =
+        parser::parse_file_with_regions(source, &path.to_string_lossy(), &root.to_string_lossy());
     let after = path.metadata()?;
     if len != bytes.len() as u64
         || len != after.len()
@@ -72,10 +77,16 @@ fn read(
     Ok((
         Arc::new(Source {
             path: path.into(),
+            hash: Sha256::digest(&bytes).into(),
+            regions,
+            relative: pathdiff::diff_paths(path, first_root)
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
             len,
             modified,
             classes: classes.into_iter().map(Arc::new).collect(),
-            refs,
+            refs: refs.into_boxed_slice(),
             truncated,
         }),
         false,
@@ -140,7 +151,7 @@ impl Index {
                         .ok()
                         .map(|i| &idx.files[i])
                 });
-                read(file, root, old)
+                read(file, root, &roots[0], old)
             })
             .collect();
         let mut sources = vec![];

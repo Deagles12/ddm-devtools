@@ -108,7 +108,7 @@ impl<'a> Pattern<'a> {
 }
 
 // encoding/json escapes HTML-sensitive characters and JavaScript line separators.
-fn go_size(value: &Value) -> usize {
+pub(crate) fn go_size(value: &Value) -> usize {
     let s = value.to_string();
     s.len()
         + s.chars()

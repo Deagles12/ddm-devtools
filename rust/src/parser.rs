@@ -33,6 +33,11 @@ pub(crate) fn ident(c: u8) -> bool {
 }
 
 pub(crate) fn lex(s: &[u8]) -> Vec<Token<'_>> {
+    lex_checked(s).0
+}
+
+fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, bool) {
+    let mut valid = true;
     let mut out = Vec::new();
     let (mut i, mut line) = (0, 1);
     while i < s.len() {
@@ -51,17 +56,21 @@ pub(crate) fn lex(s: &[u8]) -> Vec<Token<'_>> {
             }
             b'/' if s.get(i) == Some(&b'*') => {
                 i += 1;
+                let mut closed = false;
                 while i < s.len() {
                     if s[i..].starts_with(b"*/") {
                         i += 2;
+                        closed = true;
                         break;
                     }
                     line += usize::from(s[i] == b'\n');
                     i += 1;
                 }
+                valid &= closed;
                 continue;
             }
             b'"' | b'\'' => {
+                let mut closed = false;
                 while i < s.len() {
                     let ch = s[i];
                     if ch == b'\\' && i + 1 < s.len() {
@@ -70,9 +79,11 @@ pub(crate) fn lex(s: &[u8]) -> Vec<Token<'_>> {
                     line += usize::from(s[i] == b'\n');
                     i += 1;
                     if ch == c {
+                        closed = true;
                         break;
                     }
                 }
+                valid &= closed;
             }
             _ if ident(c) => {
                 while i < s.len() && ident(s[i]) {
@@ -86,7 +97,7 @@ pub(crate) fn lex(s: &[u8]) -> Vec<Token<'_>> {
             line: ln,
         });
     }
-    out
+    (out, valid)
 }
 
 pub(crate) fn matching(tokens: &[Token], start: usize, close: &[u8]) -> Option<usize> {
@@ -135,7 +146,71 @@ fn signature(tokens: &[Token]) -> String {
     }
 }
 
-fn methods(t: &[Token]) -> Vec<Method> {
+#[derive(Clone, Debug)]
+pub(crate) struct Region {
+    pub from: usize,
+    pub to: usize,
+    pub calls: Vec<String>,
+}
+
+type Regions = Vec<Vec<Option<Region>>>;
+const MAX_REGIONS: usize = 20_000;
+const MAX_CALLS: usize = 24;
+
+fn balanced(tokens: &[Token]) -> bool {
+    let mut stack = Vec::new();
+    for token in tokens {
+        match token.text {
+            b"{" => stack.push(b'}'),
+            b"(" => stack.push(b')'),
+            b"[" => stack.push(b']'),
+            b"}" | b")" | b"]" if stack.pop() != Some(token.text[0]) => return false,
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
+
+fn call_names(tokens: &[Token]) -> Vec<String> {
+    let mut calls = Vec::new();
+    for (i, pair) in tokens.windows(2).enumerate() {
+        if pair[1].text != b"(" || (i > 0 && tokens[i - 1].text == b"new") {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(pair[0].text) else {
+            continue;
+        };
+        if !crate::references::valid_ident(name)
+            || matches!(
+                name,
+                "if" | "while"
+                    | "for"
+                    | "foreach"
+                    | "switch"
+                    | "return"
+                    | "sizeof"
+                    | "catch"
+                    | "typename"
+                    | "defined"
+            )
+            || calls.iter().any(|previous| previous == name)
+        {
+            continue;
+        }
+        calls.push(name.to_owned());
+        if calls.len() == MAX_CALLS {
+            break;
+        }
+    }
+    calls.shrink_to_fit();
+    calls
+}
+
+fn methods(
+    t: &[Token],
+    mut regions: Option<&mut Vec<Option<Region>>>,
+    remaining: &mut usize,
+) -> Vec<Method> {
     let mut out = Vec::new();
     let (mut seg, mut i) = (0, 0);
     while i < t.len() {
@@ -162,6 +237,27 @@ fn methods(t: &[Token]) -> Vec<Method> {
                     if i >= 2 && t[i - 2].text == b"~" {
                         name.insert(0, '~');
                     }
+                    if let Some(rows) = regions.as_deref_mut() {
+                        let region = if *remaining == 0 {
+                            None
+                        } else {
+                            *remaining -= 1;
+                            let (last, calls) = if t[end + 1].text == b"{" {
+                                // Delimiters have already been checked for this file.
+                                let last =
+                                    matching(t, end + 1, b"}").expect("balanced method body");
+                                (last, call_names(&t[end + 2..last]))
+                            } else {
+                                (end + 1, Vec::new())
+                            };
+                            Some(Region {
+                                from: t[seg].line,
+                                to: t[last].line,
+                                calls,
+                            })
+                        };
+                        rows.push(region);
+                    }
                     out.push(Method {
                         name,
                         signature: signature(&t[seg..=end]),
@@ -174,34 +270,61 @@ fn methods(t: &[Token]) -> Vec<Method> {
         }
         i += 1;
     }
+    // These vectors live for the entire snapshot. Most classes have only
+    // a few declarations, so avoid retaining spare capacity in every class.
+    if let Some(rows) = regions {
+        rows.shrink_to_fit();
+    }
+    out.shrink_to_fit();
     out
 }
 
 pub fn parse(source: &str, file: &str, root: &str) -> Vec<Class> {
-    parse_tokens(&lex(source.as_bytes()), file, root)
+    parse_tokens(&lex(source.as_bytes()), file, root, None)
 }
 
+pub(crate) fn parse_file_with_regions(
+    source: &str,
+    file: &str,
+    root: &str,
+) -> (Vec<Class>, Vec<crate::references::Reference>, bool, Regions) {
+    let (tokens, valid) = lex_checked(source.as_bytes());
+    let mut regions = Vec::new();
+    let collect = (valid && balanced(&tokens)).then_some(&mut regions);
+    let classes = parse_tokens(&tokens, file, root, collect);
+    let (references, truncated) = crate::references::index_calls(&tokens, &classes);
+    (classes, references, truncated, regions)
+}
+
+#[cfg(test)]
 pub(crate) fn parse_file(
     source: &str,
     file: &str,
     root: &str,
 ) -> (Vec<Class>, Vec<crate::references::Reference>, bool) {
-    let tokens = lex(source.as_bytes());
-    let classes = parse_tokens(&tokens, file, root);
-    let (references, truncated) = crate::references::index_calls(&tokens, &classes);
+    let (classes, references, truncated, _) = parse_file_with_regions(source, file, root);
     (classes, references, truncated)
 }
 
-fn parse_tokens(t: &[Token], file: &str, root: &str) -> Vec<Class> {
-    let module = file
-        .split(['/', '\\'])
+pub(crate) fn module(file: &str) -> &str {
+    file.split(['/', '\\'])
         .find(|part| {
             matches!(
                 part.to_ascii_lowercase().as_str(),
                 "1_core" | "2_gamelib" | "3_game" | "4_world" | "5_mission"
             )
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn parse_tokens(
+    t: &[Token],
+    file: &str,
+    root: &str,
+    mut regions: Option<&mut Regions>,
+) -> Vec<Class> {
+    let mut remaining = MAX_REGIONS;
+    let module = module(file);
     let mut classes = Vec::new();
     for (i, pair) in t.windows(2).enumerate() {
         if pair[0].text != b"class" || !ident(pair[1].text[0]) {
@@ -222,6 +345,10 @@ fn parse_tokens(t: &[Token], file: &str, root: &str) -> Vec<Class> {
         let Some(end) = matching(t, j, b"}") else {
             continue;
         };
+        let rows = regions.as_deref_mut().map(|all| {
+            all.push(Vec::new());
+            all.last_mut().unwrap()
+        });
         classes.push(Class {
             name: String::from_utf8_lossy(pair[1].text).into_owned(),
             base,
@@ -229,7 +356,7 @@ fn parse_tokens(t: &[Token], file: &str, root: &str) -> Vec<Class> {
             file: file.into(),
             line: pair[0].line,
             module: module.into(),
-            methods: methods(&t[j + 1..end]),
+            methods: methods(&t[j + 1..end], rows, &mut remaining),
             root: root.into(),
         });
     }
@@ -287,5 +414,52 @@ modded class A extends B {
         let sig = &classes[0].methods[0].signature;
         assert_eq!(sig.len(), 515);
         assert!(sig.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    #[test]
+    fn aligns_classes_methods_and_calls() {
+        let source = r#"class Empty {}
+class A {
+    override void
+    Run(int n=Default()) {
+        if (Test()) { new Obj(); obj.Call(); Call(); call(); }
+        string s="Fake()"; // Ignore()
+    }
+    proto void Native()
+    ;
+}"#;
+        let (_, _, _, regions) = parse_file_with_regions(source, "", "");
+        assert!(regions[0].is_empty());
+        let body = regions[1][0].as_ref().unwrap();
+        assert_eq!((body.from, body.to), (3, 7));
+        assert_eq!(body.calls, ["Test", "Call", "call"]);
+        let proto = regions[1][1].as_ref().unwrap();
+        assert_eq!((proto.from, proto.to), (8, 9));
+        assert!(proto.calls.is_empty());
+    }
+    #[test]
+    fn malformed_source_keeps_declarations_without_regions() {
+        for suffix in ["/*", "([)]", "{", "}", "'bad", r#""bad\""#] {
+            let src = format!("class A {{ void F(); }} {suffix}");
+            let (classes, _, _, regions) = parse_file_with_regions(&src, "", "");
+            assert_eq!(classes.len(), 1);
+            assert!(regions.is_empty());
+        }
+    }
+    #[test]
+    fn bounds_calls_and_regions() {
+        let calls = (0..30).map(|i| format!("F{i}();")).collect::<String>();
+        let src = format!(
+            "class A {{ void Run() {{ {calls} }} }} class B {{ {} }}",
+            "void M();".repeat(MAX_REGIONS)
+        );
+        let (_, _, _, regions) = parse_file_with_regions(&src, "", "");
+        assert_eq!(regions[0][0].as_ref().unwrap().calls.len(), 24);
+        assert!(regions[1][MAX_REGIONS - 2].is_some());
+        assert!(regions[1][MAX_REGIONS - 1].is_none());
     }
 }

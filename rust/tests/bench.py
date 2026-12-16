@@ -54,7 +54,7 @@ def measure(exe, root, stats, reference):
                 data = {k: data[k] for k in ("files", "classes", "methods")}
                 if data != dict(files=FILES, classes=FILES * 10, methods=FILES * 20):
                     raise AssertionError((name, data))
-            elif name not in ("dependencies","get_context") and not data["total"]:
+            elif name not in ("dependencies","get_context","validate_enforce") and not data["total"]:
                 raise AssertionError((name, arguments, data))
             if item["type"] != "text":
                 raise AssertionError((name, arguments, data))
@@ -85,9 +85,12 @@ def measure(exe, root, stats, reference):
         stats["stats_rss_mib"].append(rss(proc.pid))
         timed("first_dependencies_ms", ("dependencies", {"class": "Probe10001"}))
         timed("first_context_ms", ("get_context", dict(query="Probe10001", limit=1)))
-        stats["fallback_rss_mib"].append(rss(proc.pid))
+        stats["context_rss_mib"].append(rss(proc.pid))
         for i in range(SAMPLES):
-            timed("fallback_find_ms", ("find_class", dict(query=f"Probe{i * 283:05}", exact=True)))
+            timed("post_context_find_ms", ("find_class", dict(query=f"Probe{i * 283:05}", exact=True)))
+
+        timed("first_validation_ms", ("validate_enforce", {}))
+        stats["fallback_rss_mib"].append(rss(proc.pid))
 
     seq = 0
     start = perf_counter_ns()

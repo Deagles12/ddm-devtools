@@ -2,9 +2,12 @@
 pub mod parser;
 pub mod references;
 mod scan;
+pub mod source;
 use scan::Source;
 use std::sync::Arc;
 mod calls;
+mod context;
+pub use context::ContextQuery;
 mod relations;
 mod symbols;
 use parser::Class;
@@ -37,7 +40,13 @@ struct Lexicon {
 
 impl Lexicon {
     fn build(buckets: Bucket) -> Self {
-        let sorted: Vec<_> = buckets.into_iter().collect();
+        let sorted: Vec<_> = buckets
+            .into_iter()
+            .map(|(name, mut ids)| {
+                ids.shrink_to_fit();
+                (name, ids)
+            })
+            .collect();
         let mut triples = HashMap::<[u8; 3], Vec<usize>>::new();
         for (i, (name, _)) in sorted.iter().enumerate() {
             for chunk in name.as_bytes().windows(3) {
@@ -136,7 +145,7 @@ impl Index {
         let mut children = HashMap::<String, Vec<usize>>::new();
         let mut names = Bucket::new();
         let mut methods = Bucket::new();
-        let mut seen = HashSet::new();
+
         for (i, c) in classes.iter().enumerate() {
             if !c.base.is_empty() {
                 children
@@ -149,12 +158,10 @@ impl Index {
                 .or_default()
                 .push((i, 0));
             for (j, m) in c.methods.iter().enumerate() {
-                if seen.insert((&c.file, m.line, &m.signature)) {
-                    methods
-                        .entry(m.name.to_ascii_lowercase())
-                        .or_default()
-                        .push((i, j));
-                }
+                methods
+                    .entry(m.name.to_ascii_lowercase())
+                    .or_default()
+                    .push((i, j));
             }
         }
         Self {
@@ -198,11 +205,18 @@ impl Index {
         let map = if method { &self.methods } else { &self.names };
         let mut results = Vec::new();
         let mut total = 0usize;
+        let mut seen = HashSet::new();
         let mut visit = |bucket: &Vec<(usize, usize)>| {
             for &(i, j) in bucket {
                 let c = &self.classes[i];
                 if method && !class.is_empty() && !class.eq_ignore_ascii_case(&c.name) {
                     continue;
+                }
+                if method {
+                    let m = &c.methods[j];
+                    if !seen.insert((&c.file, m.line, &m.signature)) {
+                        continue;
+                    }
                 }
                 total += 1;
                 if results.len() >= limit {

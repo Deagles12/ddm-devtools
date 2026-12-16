@@ -18,9 +18,10 @@ Configure the client with the absolute path to `ddm-core.exe` and the same argum
 
 * The native route accepts `mcp` with explicit repeated `--root PATH` and `--no-cache`. Other CLI invocations including persistent cache, automatic roots and daemon configurations run the companion with the original arguments.
 * Rust handles stdio framing, ping, a bounded Tokio pool (four active jobs and up to 64 pending native requests), cancellation and dispatch. Go remains authoritative for protocol negotiation, catalog and schemas. Cancelled work can finish a scan while its reply is suppressed.
-* Native handlers cover `refresh_index`, `index_stats`, `find_class`, `find_method`, `find_references`, `describe_class`, `inheritance`, `dependencies`, `check_method`, `check_call`, `search_symbols` and compatible `batch` requests. Batch preserves result order and evaluates native children sequentially. Unscoped ASCII queries use this path. Filters such as a scoped symbol search, unknown argument shapes, unsupported jobs and other tools use Go.
+* Native handlers cover `get_context`, `read_source`, `project_map`, `refresh_index`, `index_stats`, `find_class`, `find_method`, `find_references`, `describe_class`, `inheritance`, `dependencies`, `check_method`, `check_call`, `search_symbols` and compatible `batch` requests. Batch preserves result order and evaluates native children sequentially. Context queries support Unicode text and path scopes. Other search tools generally use the native route for unscoped ASCII queries. Filters such as a scoped symbol search, unknown argument shapes, unsupported jobs and other tools use Go.
+* Context ranking uses the published declarations, lexical references, method boundaries and call edges. Rust reads selected files for excerpts and checks SHA-256 before trusting stored method boundaries. Edits between scans use a live line window. A missing file produces `source_unavailable`.
 * The first request requiring Go analysis transfers subsequent tools to Go for the rest of that session. The private handoff passes a lookup count and a warm-up flag. Go validates roots and builds its own full snapshot. No source contents cross this channel. Metrics for files parsed, refreshes and hits are local to each engine. In-flight operations during handoff can leave lookup counts incomplete. File changes at handoff may become visible before the ordinary five-second refresh.
-* This prototype retains Go for context extraction, diagnostic and release workflows, persistence, watchers and other advanced tools. The default installation does not enable the experiment. Mixed workloads pay a second scan and can use more memory.
+* This prototype retains Go for diagnostic and release workflows, persistence, watchers and other advanced tools. The default installation does not enable the experiment. Mixed workloads pay a second scan and can use more memory.
 
 ## DayZ Flux and DayZ Mod Studio
 
@@ -51,6 +52,7 @@ go vet ./...
 cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 python -B rust/tests/parity.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
+python -B rust/tests/context.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
 python -m pip install psutil
 python -B rust/tests/bench.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
 ```

@@ -48,6 +48,8 @@ struct Arguments {
     limit: i64,
     force: bool,
     path: String,
+    from: i64,
+    to: i64,
     argc: Option<i64>,
     argument_types: Option<Vec<String>>,
     budget_bytes: i64,
@@ -69,6 +71,9 @@ enum Tool {
     Dependencies,
     Call,
     Symbols,
+    Context,
+    Read,
+    Map,
     Batch,
 }
 fn native_request(params: &Value) -> Option<(Arguments, Tool)> {
@@ -76,6 +81,9 @@ fn native_request(params: &Value) -> Option<(Arguments, Tool)> {
         "batch" => Tool::Batch,
         "dependencies" => Tool::Dependencies,
         "check_call" => Tool::Call,
+        "read_source" => Tool::Read,
+        "project_map" => Tool::Map,
+        "get_context" => Tool::Context,
         "search_symbols" => Tool::Symbols,
         "index_stats" => Tool::Stats,
         "refresh_index" => Tool::Refresh,
@@ -99,6 +107,9 @@ fn native_request(params: &Value) -> Option<(Arguments, Tool)> {
         })
     {
         return None;
+    }
+    if matches!(method, Tool::Context | Tool::Map | Tool::Read) {
+        return Some((args, method));
     }
     if matches!(method, Tool::Symbols) && (!args.class.is_empty() || !args.path.is_empty()) {
         return None;
@@ -182,6 +193,25 @@ impl Session {
         if matches!(tool, Tool::Refs) && !ddm_core::references::valid_ident(&args.query) {
             return Err("query must be a method identifier".into());
         }
+        if matches!(tool, Tool::Read) {
+            return ddm_core::source::read_source(&self.roots, &args.path, args.from, args.to);
+        }
+        let scope = if matches!(tool, Tool::Map) && !args.path.is_empty() {
+            Some(ddm_core::source::resolve(&self.roots, &args.path)?)
+        } else {
+            None
+        };
+        let context = if matches!(tool, Tool::Context) {
+            Some(ddm_core::ContextQuery::new(
+                &args.query,
+                args.limit,
+                args.budget_bytes,
+                &args.path,
+                &self.roots,
+            )?)
+        } else {
+            None
+        };
         let started = Instant::now();
         let explicit = matches!(tool, Tool::Refresh);
         if matches!(tool, Tool::Stats) {
@@ -227,7 +257,9 @@ impl Session {
         }
         let index = self.snapshot.lock().unwrap().index.clone();
         let result = match tool {
-            Tool::Stats | Tool::Refresh | Tool::Batch => unreachable!(),
+            Tool::Stats | Tool::Refresh | Tool::Batch | Tool::Read => unreachable!(),
+            Tool::Map => Ok(index.project_map(&self.roots, scope.as_deref(), args.limit)),
+            Tool::Context => index.get_context(context.as_ref().unwrap()),
             Tool::Dependencies => index.dependencies(&args.class, args.limit),
             Tool::Call => {
                 let response = index.check_call(

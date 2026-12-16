@@ -13,3 +13,5 @@ dunce = "1"
 walkdir = "2"
 
 time = { version = "0.3", features = ["formatting"] }
+sha2 = "0.10"
+pathdiff = "0.2"
