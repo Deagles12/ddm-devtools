@@ -1,6 +1,6 @@
 # Experimental DDM Rust core
 
-Keep the installed Go release for normal use. The branch adds a reusable library and a paired stdio host. The [measurement report](BENCHMARKS.md) explains why this experiment is opt-in.
+Keep the installed Go release for normal use. The branch adds a reusable library and an experimental stdio host. The [measurement report](BENCHMARKS.md) explains why this experiment is opt-in.
 
 ## Build and run on Windows
 
@@ -12,16 +12,15 @@ go build -o rust/target/release/ddm-go.exe .
 rust/target/release/ddm-core.exe mcp --root .\examples --no-cache
 ```
 
-Configure the client with the absolute path to `ddm-core.exe` and the same arguments. Keep the matching `ddm-go.exe` beside it. On Unix omit the executable suffixes. Returning the client to its original Go executable reverts the experiment. Existing packaging and installers are unchanged.
+Configure the client with the absolute path to `ddm-core.exe` and the same arguments. The explicit-root, no-cache MCP mode runs without a Go companion. Keep the matching `ddm-go.exe` beside it only if using Go-backed CLI, daemon, automatic-root or persistent-cache modes. On Unix omit the executable suffixes. Returning the client to its original Go executable reverts the experiment. Existing packaging and installers are unchanged.
 
 ## Execution and compatibility
 
 * The native route accepts `mcp` with explicit repeated `--root PATH` and `--no-cache`. Other CLI invocations including persistent cache, automatic roots and daemon configurations run the companion with the original arguments.
-* Rust handles stdio framing, ping, a bounded Tokio pool (four active jobs and up to 64 pending native requests), cancellation and dispatch. Go remains authoritative for protocol negotiation, catalog and schemas. Cancelled work can finish a scan while its reply is suppressed.
-* Native handlers cover `get_context`, `read_source`, `project_map`, `refresh_index`, `index_stats`, `find_class`, `find_method`, `find_references`, `describe_class`, `inheritance`, `dependencies`, `check_method`, `check_call`, `search_symbols` and compatible `batch` requests. Batch preserves result order and evaluates native children sequentially. Context queries support Unicode text and path scopes. Other search tools generally use the native route for unscoped ASCII queries. Filters such as a scoped symbol search, unknown argument shapes, unsupported jobs and other tools use Go.
-* Context ranking uses the published declarations, lexical references, method boundaries and call edges. Rust reads selected files for excerpts and checks SHA-256 before trusting stored method boundaries. Edits between scans use a live line window. A missing file produces `source_unavailable`.
-* The first request requiring Go analysis transfers subsequent tools to Go for the rest of that session. The private handoff passes a lookup count and a warm-up flag. Go validates roots and builds its own full snapshot. No source contents cross this channel. Metrics for files parsed, refreshes and hits are local to each engine. In-flight operations during handoff can leave lookup counts incomplete. File changes at handoff may become visible before the ordinary five-second refresh.
-* This prototype retains Go for diagnostic and release workflows, persistence, watchers and other advanced tools. The default installation does not enable the experiment. Mixed workloads pay a second scan and can use more memory.
+* Rust handles stdio framing, protocol responses, cancellation and dispatch. It uses four active analysis jobs and at most 64 pending requests. Cancelled work can finish a scan while its reply is suppressed.
+* All 25 advertised MCP tools have native handlers in this mode, including Enforce validation, impact and call-site analysis, mod/asset/release checks, Git review, and log diagnosis. The host embeds the Go MCP catalog; regenerate it with `python -B rust/tests/catalog.py <go-binary>` when the reference catalog changes.
+* Context ranking uses declarations, lexical references, method boundaries and call edges. Rust checks SHA-256 before trusting stored method boundaries; an edit between scans uses a live line window. A missing file produces `source_unavailable`.
+* Native workflows reuse a single Rust snapshot. Explicit refreshes and Git workflows that need current working-tree contents can rebuild it; no mid-session Go handoff occurs. Persistent cache, watchers and unsupported startup modes still use Go. Keep the installed Go release as the default.
 
 ## DayZ Flux and DayZ Mod Studio
 
@@ -53,8 +52,9 @@ cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 python -B rust/tests/parity.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
 python -B rust/tests/context.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
+python -B rust/tests/remaining.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
 python -m pip install psutil
 python -B rust/tests/bench.py rust/target/release/ddm-go.exe rust/target/release/ddm-core.exe
 ```
 
-The benchmark accepts a separately built original Go binary as its first argument. For the recorded baseline, build commit `5d89459` separately. Only the paired Go companion requires the handoff support from this branch.
+The benchmark accepts a separately built original Go binary as its first argument. For the recorded baseline, build commit `5d89459` separately. The workflow parity test runs the Rust binary with no Go companion beside it.

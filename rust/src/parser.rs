@@ -36,8 +36,9 @@ pub(crate) fn lex(s: &[u8]) -> Vec<Token<'_>> {
     lex_checked(s).0
 }
 
-fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, bool) {
-    let mut valid = true;
+pub(crate) type LexError = (usize, &'static str);
+pub(crate) fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, Option<LexError>) {
+    let mut error = None;
     let mut out = Vec::new();
     let (mut i, mut line) = (0, 1);
     while i < s.len() {
@@ -66,7 +67,9 @@ fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, bool) {
                     line += usize::from(s[i] == b'\n');
                     i += 1;
                 }
-                valid &= closed;
+                if !closed {
+                    error = Some((ln, "Unclosed block comment"));
+                }
                 continue;
             }
             b'"' | b'\'' => {
@@ -83,7 +86,9 @@ fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, bool) {
                         break;
                     }
                 }
-                valid &= closed;
+                if !closed {
+                    error = Some((ln, "Unclosed quoted string"));
+                }
             }
             _ if ident(c) => {
                 while i < s.len() && ident(s[i]) {
@@ -97,7 +102,7 @@ fn lex_checked(s: &[u8]) -> (Vec<Token<'_>>, bool) {
             line: ln,
         });
     }
-    (out, valid)
+    (out, error)
 }
 
 pub(crate) fn matching(tokens: &[Token], start: usize, close: &[u8]) -> Option<usize> {
@@ -157,7 +162,7 @@ type Regions = Vec<Vec<Option<Region>>>;
 const MAX_REGIONS: usize = 20_000;
 const MAX_CALLS: usize = 24;
 
-fn balanced(tokens: &[Token]) -> bool {
+pub(crate) fn balanced(tokens: &[Token]) -> bool {
     let mut stack = Vec::new();
     for token in tokens {
         match token.text {
@@ -283,17 +288,21 @@ pub fn parse(source: &str, file: &str, root: &str) -> Vec<Class> {
     parse_tokens(&lex(source.as_bytes()), file, root, None)
 }
 
-pub(crate) fn parse_file_with_regions(
-    source: &str,
-    file: &str,
-    root: &str,
-) -> (Vec<Class>, Vec<crate::references::Reference>, bool, Regions) {
-    let (tokens, valid) = lex_checked(source.as_bytes());
+type ParsedFile = (
+    Vec<Class>,
+    Vec<crate::references::Reference>,
+    bool,
+    Regions,
+    Vec<crate::validate::Finding>,
+);
+pub(crate) fn parse_file_with_regions(source: &str, file: &str, root: &str) -> ParsedFile {
+    let (tokens, error) = lex_checked(source.as_bytes());
+    let issues = crate::validate::token_issues(&tokens, error, file);
     let mut regions = Vec::new();
-    let collect = (valid && balanced(&tokens)).then_some(&mut regions);
+    let collect = issues.is_empty().then_some(&mut regions);
     let classes = parse_tokens(&tokens, file, root, collect);
     let (references, truncated) = crate::references::index_calls(&tokens, &classes);
-    (classes, references, truncated, regions)
+    (classes, references, truncated, regions, issues)
 }
 
 #[cfg(test)]
@@ -302,7 +311,7 @@ pub(crate) fn parse_file(
     file: &str,
     root: &str,
 ) -> (Vec<Class>, Vec<crate::references::Reference>, bool) {
-    let (classes, references, truncated, _) = parse_file_with_regions(source, file, root);
+    let (classes, references, truncated, _, _) = parse_file_with_regions(source, file, root);
     (classes, references, truncated)
 }
 
@@ -432,7 +441,7 @@ class A {
     proto void Native()
     ;
 }"#;
-        let (_, _, _, regions) = parse_file_with_regions(source, "", "");
+        let (_, _, _, regions, _) = parse_file_with_regions(source, "", "");
         assert!(regions[0].is_empty());
         let body = regions[1][0].as_ref().unwrap();
         assert_eq!((body.from, body.to), (3, 7));
@@ -445,7 +454,7 @@ class A {
     fn malformed_source_keeps_declarations_without_regions() {
         for suffix in ["/*", "([)]", "{", "}", "'bad", r#""bad\""#] {
             let src = format!("class A {{ void F(); }} {suffix}");
-            let (classes, _, _, regions) = parse_file_with_regions(&src, "", "");
+            let (classes, _, _, regions, _) = parse_file_with_regions(&src, "", "");
             assert_eq!(classes.len(), 1);
             assert!(regions.is_empty());
         }
@@ -457,7 +466,7 @@ class A {
             "class A {{ void Run() {{ {calls} }} }} class B {{ {} }}",
             "void M();".repeat(MAX_REGIONS)
         );
-        let (_, _, _, regions) = parse_file_with_regions(&src, "", "");
+        let (_, _, _, regions, _) = parse_file_with_regions(&src, "", "");
         assert_eq!(regions[0][0].as_ref().unwrap().calls.len(), 24);
         assert!(regions[1][MAX_REGIONS - 2].is_some());
         assert!(regions[1][MAX_REGIONS - 1].is_none());

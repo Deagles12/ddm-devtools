@@ -1,8 +1,14 @@
 //! Read-only Enforce declaration snapshots for MCP and embedded consumers.
+pub mod audits;
+mod callsite;
+mod git_tools;
+mod impact;
+pub mod logs;
 pub mod parser;
 pub mod references;
 mod scan;
 pub mod source;
+pub mod validate;
 use scan::Source;
 use std::sync::Arc;
 mod calls;
@@ -109,6 +115,14 @@ impl Index {
         &self.stats
     }
     pub fn find_references(&self, q: &str, limit: i64) -> Result<Value, &'static str> {
+        self.scoped_references(q, limit, None)
+    }
+    pub fn scoped_references(
+        &self,
+        q: &str,
+        limit: i64,
+        scope: Option<&std::path::Path>,
+    ) -> Result<Value, &'static str> {
         if !references::valid_ident(q) {
             return Err("query must be a method identifier");
         }
@@ -123,7 +137,15 @@ impl Index {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let mut results = Vec::new();
-        for &(i, j) in matches.iter().take(limit) {
+        let mut total = 0usize;
+        for &(i, j) in matches {
+            if scope.is_some_and(|p| !self.files[i].path.starts_with(p)) {
+                continue;
+            }
+            total += 1;
+            if results.len() >= limit {
+                continue;
+            }
             let file = &self.files[i];
             let r = &file.refs[j];
             let mut value = json!({"file":file.path,"line":r.line,"kind":r.kind,"symbol":r.symbol});
@@ -133,7 +155,7 @@ impl Index {
             results.push(value);
         }
         Ok(
-            json!({"query":q,"results":results,"total":matches.len(),"truncated":matches.len()>results.len(),"reference_truncated_files":self.stats.truncated,"note":"Lexical call/declaration candidates; receiver types and overload resolution are not inferred. Verify with read_source."}),
+            json!({"query":q,"results":results,"total":total,"truncated":total>results.len(),"reference_truncated_files":self.truncated_files(scope),"note":"Lexical call/declaration candidates; receiver types and overload resolution are not inferred. Verify with read_source."}),
         )
     }
 
@@ -252,4 +274,19 @@ fn order_and_overloads() {
     assert_eq!(r["total"], 3);
     assert_eq!(r["results"][0]["name"], "Probe");
     assert_eq!(idx.find("m", true, "probe", true, 20).unwrap()["total"], 2);
+}
+
+fn trim_rows(mut out: Value, keys: &[&str]) -> Result<Value, String> {
+    while symbols::go_size(&out) > 28000 {
+        let Some(key) = keys
+            .iter()
+            .copied()
+            .find(|k| out[*k].as_array().is_some_and(|v| !v.is_empty()))
+        else {
+            return Err("response metadata exceeds size limit".into());
+        };
+        out[key].as_array_mut().unwrap().pop();
+        out[format!("{key}_truncated")] = Value::Bool(true);
+    }
+    Ok(out)
 }

@@ -1,5 +1,5 @@
 use crate::{
-    parser::{ident, lex, matching},
+    parser::{ident, lex, matching, Class, Method, Token},
     Index,
 };
 use serde_json::{json, Value};
@@ -9,10 +9,13 @@ fn identifier(s: &[u8]) -> bool {
     !s.is_empty() && !s[0].is_ascii_digit() && s.iter().copied().all(ident)
 }
 
-fn method_shape(signature: &str) -> Option<(usize, Vec<String>)> {
-    let tokens = lex(signature.as_bytes());
+pub(crate) fn method_shape(signature: &str) -> Option<(usize, Vec<String>)> {
+    shape_tokens(&lex(signature.as_bytes()))
+}
+
+pub(crate) fn shape_tokens(tokens: &[Token]) -> Option<(usize, Vec<String>)> {
     let open = tokens.iter().position(|t| t.text == b"(")?;
-    let end = matching(&tokens, open, b")")?;
+    let end = matching(tokens, open, b")")?;
     if end + 1 != tokens.len() {
         return None;
     }
@@ -66,6 +69,47 @@ fn method_shape(signature: &str) -> Option<(usize, Vec<String>)> {
 }
 
 impl Index {
+    pub(crate) fn candidates(
+        &self,
+        seeds: &[&str],
+        query: &str,
+        exclude: Option<&Class>,
+    ) -> (Vec<(&Class, &Method)>, bool) {
+        let mut queue = VecDeque::from(seeds.to_vec());
+        let mut seen = HashSet::new();
+        let mut incomplete = false;
+        let mut candidates = Vec::new();
+        'walk: while let Some(name) = queue.pop_front() {
+            if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            if seen.len() > 128 {
+                incomplete = true;
+                break;
+            }
+            let defs = self.declarations(name);
+            incomplete |= defs.is_empty();
+            for &(id, _) in defs {
+                let c = self.classes[id].as_ref();
+                if !c.base.is_empty() {
+                    queue.push_back(&c.base);
+                }
+                if exclude.is_some_and(|e| e.file == c.file && e.line == c.line && e.name == c.name)
+                {
+                    continue;
+                }
+                for m in c.methods.iter().filter(|m| m.name == query) {
+                    if candidates.len() == 100 {
+                        incomplete = true;
+                        break 'walk;
+                    }
+                    candidates.push((c, m));
+                }
+            }
+        }
+        (candidates, incomplete)
+    }
+
     pub fn check_call(
         &self,
         class: &str,
@@ -94,34 +138,7 @@ impl Index {
         } else {
             limit.min(100) as usize
         };
-        let mut queue = VecDeque::from([class]);
-        let mut seen = HashSet::new();
-        let mut incomplete = false;
-        let mut candidates = Vec::new();
-        'walk: while let Some(name) = queue.pop_front() {
-            if !seen.insert(name.to_ascii_lowercase()) {
-                continue;
-            }
-            if seen.len() > 128 {
-                incomplete = true;
-                break;
-            }
-            let defs = self.declarations(name);
-            incomplete |= defs.is_empty();
-            for &(id, _) in defs {
-                let c = &self.classes[id];
-                if !c.base.is_empty() {
-                    queue.push_back(&c.base);
-                }
-                for m in c.methods.iter().filter(|m| m.name == query) {
-                    if candidates.len() == 100 {
-                        incomplete = true;
-                        break 'walk;
-                    }
-                    candidates.push((c, m));
-                }
-            }
-        }
+        let (candidates, incomplete) = self.candidates(&[class], query, None);
         let total = candidates.len();
         let (mut arity, mut exact, mut unknown) = (0, 0, 0);
         let mut results = Vec::new();

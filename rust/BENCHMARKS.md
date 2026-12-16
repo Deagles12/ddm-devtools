@@ -82,3 +82,20 @@ go tool pprof -top -alloc_space profile.exe mem.prof
 Локально пройшли go test, go vet, Clippy з помилкою на кожне попередження, 16 модульних тестів Rust та один інтеграційний тест знімків. Пройшли 38 послідовних порівнянь MCP, перевірки паралельних запитів, ping і скасування. Окремо звірено каталог та відповіді 25 інструментів на базові виклики, часто з порожніми аргументами. Ця перевірка охоплює також повідомлення про помилки. Збіг відповідей для всіх коректних комбінацій параметрів, робота під навантаженням демона та інтеграція з DayZ Flux і DayZ Mod Studio залишаються неперевіреними.
 
 Три субагенти Astra 6.3 виконали аудит архітектури, перенесення частини парсера та запитів і підготовку диференційних тестів. Після перевірки інтегровано зміни парсера, пошуку, аналізу викликів та тестів. Рекомендацію аудиту зберегти єдиний повний індекс Go застосовано для змішаних сесій. Наступний пріоритет — усунути повторне сканування на межі рушіїв і перевірити реальне навантаження перед зміною типової конфігурації.
+
+## Native workflow pass (Windows, 2026-12-16)
+
+Compared release builds from the same tree with the existing synthetic corpus (1,200 files, 12,000 classes, 24,000 methods). Five alternating Go/Rust rounds; table values are medians. RSS is a process snapshot, not peak memory. This is not a real DayZ corpus.
+
+| Metric | Go | Rust |
+|---|---:|---:|
+| Cold index refresh | 871.57 ms | 118.68 ms |
+| RSS after search | 62.44 MiB | 32.31 MiB |
+| Class substring lookup | 0.295 ms | 0.123 ms |
+| Exact class lookup | 0.092 ms | 0.099 ms |
+| First symbol search after indexing | 2.390 ms | 0.866 ms |
+| First `get_context` after indexing | 0.816 ms | 0.681 ms |
+| First `validate_enforce` after indexing | 2.880 ms | 2.609 ms |
+| `validate_enforce` P95 (five samples) | 3.068 ms | 3.723 ms |
+
+The cold refresh took about 7.3× less time and search RSS was 48% lower. Rust was slightly slower for exact class lookup and had a worse observed validation tail in this small sample. No universal latency claim is warranted. `fallback_rss_mib` in the [raw JSON](benchmarks-native-windows.json) is the historical label for RSS *after validation*; this explicit-root, no-cache run stays in Rust throughout.

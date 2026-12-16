@@ -20,7 +20,8 @@ pub(super) struct Source {
     pub regions: Vec<Vec<Option<parser::Region>>>,
     pub relative: String,
     pub refs: Box<[Reference]>,
-    truncated: bool,
+    pub truncated: bool,
+    pub issues: Vec<crate::validate::Finding>,
 }
 
 fn skip(path: &Path) -> bool {
@@ -62,7 +63,7 @@ fn read(
         .read_to_end(&mut bytes)?;
     let source = std::str::from_utf8(&bytes)
         .map_err(|_| io::Error::other("unreadable, oversized or non-UTF-8 source"))?;
-    let (classes, refs, truncated, regions) =
+    let (classes, refs, truncated, regions, issues) =
         parser::parse_file_with_regions(source, &path.to_string_lossy(), &root.to_string_lossy());
     let after = path.metadata()?;
     if len != bytes.len() as u64
@@ -79,6 +80,7 @@ fn read(
             path: path.into(),
             hash: Sha256::digest(&bytes).into(),
             regions,
+            issues,
             relative: pathdiff::diff_paths(path, first_root)
                 .unwrap_or_default()
                 .to_string_lossy()

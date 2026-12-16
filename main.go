@@ -1209,19 +1209,6 @@ func (e *Engine) serveMCPWithHandler(in io.Reader, out io.Writer, handle func(co
 		if writeErr == nil { writeErr = enc.Encode(resp) }
 		return writeErr
 	}
-	bridge := !e.persist && os.Getenv("DDM_RUST_BRIDGE") == "1"
-	var warm atomic.Bool
-	if bridge {
-		legacy := handle
-		var ready sync.Once
-		handle = func(ctx context.Context, params json.RawMessage) obj {
-			// Leave the scanner free for cancellation and ping during the first scan.
-			if warm.Load() {
-				ready.Do(e.ensureIndex)
-			}
-			return legacy(ctx, params)
-		}
-	}
 	pool := newMCPPool(send, handle)
 	defer pool.wait()
 	for scanner.Scan() {
@@ -1233,20 +1220,6 @@ func (e *Engine) serveMCPWithHandler(in io.Reader, out io.Writer, handle func(co
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			if err := send(obj{"jsonrpc": "2.0", "id": nil, "error": obj{"code": -32700, "message": "Parse error"}}); err != nil { return err }
-			continue
-		}
-		// A private stdio companion can take over a declaration-only session once.
-		// No source, paths or index entries are accepted from the frontend.
-		if bridge && req.Method == "ddm/internal/handoff" && len(req.ID) == 0 {
-			bridge = false
-			var state struct {
-				Lookups int64
-				Warm    bool
-			}
-			if json.Unmarshal(req.Params, &state) == nil {
-				e.lookups.Add(state.Lookups)
-				warm.Store(state.Warm)
-			}
 			continue
 		}
 		if req.Method == "notifications/cancelled" && len(req.ID) == 0 {

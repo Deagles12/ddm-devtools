@@ -129,6 +129,19 @@ impl Index {
         offset: i64,
         budget: i64,
     ) -> Result<Value, String> {
+        self.scoped_symbols(query, kind, limit, offset, budget, ("", None))
+    }
+    pub fn scoped_symbols(
+        &self,
+        query: &str,
+        kind: &str,
+        limit: i64,
+        offset: i64,
+        budget: i64,
+        filters: (&str, Option<&std::path::Path>),
+    ) -> Result<Value, String> {
+        let (class, scope) = filters;
+        let cacheable = class.is_empty() && scope.is_none();
         let q = query.trim().replace('İ', "i").to_lowercase();
         if q.len() > 128 || !valid_ident(&q) {
             return Err("query must be an identifier of 1..128 bytes".into());
@@ -142,8 +155,10 @@ impl Index {
             return Err("offset must be 0..1000000".into());
         }
         let page_key = (q.clone(), kind.to_owned(), limit, offset, budget);
-        if let Some(cached) = self.pages.get(&page_key) {
-            return Ok(cached);
+        if cacheable {
+            if let Some(cached) = self.pages.get(&page_key) {
+                return Ok(cached);
+            }
         }
         let offset = offset as usize;
         let n = if limit > 0 {
@@ -182,6 +197,11 @@ impl Index {
             let mut last = None;
             for &(id, _) in entries {
                 let c = &self.classes[id];
+                if scope.is_some_and(|p| !std::path::Path::new(&c.file).starts_with(p))
+                    || (!class.is_empty() && !c.name.eq_ignore_ascii_case(class))
+                {
+                    continue;
+                }
                 let location = (&c.file, c.line);
                 if last == Some(location) {
                     continue;
@@ -235,7 +255,9 @@ impl Index {
         if go_size(&out) > budget {
             return Err("search metadata exceeds budget_bytes".into());
         }
-        self.pages.put(page_key, &out);
+        if cacheable {
+            self.pages.put(page_key, &out);
+        }
         Ok(out)
     }
 }

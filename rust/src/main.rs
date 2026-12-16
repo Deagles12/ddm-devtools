@@ -1,18 +1,17 @@
-//! Experimental stdio host. A single Go companion owns legacy state.
+//! Native MCP session. The legacy CLI and persistent daemon remain separate entry points.
 use ddm_core::Index;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     env,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::PathBuf,
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    thread,
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, task::JoinSet};
@@ -26,9 +25,18 @@ fn native_roots(args: &[String]) -> Option<Vec<PathBuf>> {
     let mut no_cache = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--no-cache" | "-no-cache" => no_cache = true,
-            "--root" | "-root" => {
-                let path = dunce::canonicalize(args.next()?).ok()?;
+            "--no-cache" | "-no-cache" | "--no-cache=true" | "-no-cache=true" => no_cache = true,
+            "--no-cache=false" | "-no-cache=false" => no_cache = false,
+            "--auto-vanilla=false" | "-auto-vanilla=false" => {}
+            s if matches!(s, "--root" | "-root")
+                || s.starts_with("--root=")
+                || s.starts_with("-root=") =>
+            {
+                let root = match s.split_once('=') {
+                    Some((_, v)) => v,
+                    None => args.next()?,
+                };
+                let path = dunce::canonicalize(root).ok()?;
                 if !roots.contains(&path) {
                     roots.push(path)
                 }
@@ -40,7 +48,7 @@ fn native_roots(args: &[String]) -> Option<Vec<PathBuf>> {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct Arguments {
     query: String,
     class: String,
@@ -56,6 +64,8 @@ struct Arguments {
     kind: String,
     offset: i64,
     jobs: Vec<Value>,
+    prefix: String,
+    workshop_id: String,
 }
 
 #[derive(Clone, Copy)]
@@ -75,9 +85,30 @@ enum Tool {
     Read,
     Map,
     Batch,
+    Validate,
+    Changed,
+    Review,
+    Impact,
+    Callsite,
+    Audit,
+    Assets,
+    Release,
+    Logs,
+    Diagnose,
 }
-fn native_request(params: &Value) -> Option<(Arguments, Tool)> {
-    let method = match params.get("name")?.as_str()? {
+fn native_request(params: &Value) -> Result<(Arguments, Tool), String> {
+    let name = params["name"].as_str().unwrap_or_default();
+    let method = match name {
+        "validate_enforce" => Tool::Validate,
+        "validate_changed" => Tool::Changed,
+        "review_diff" => Tool::Review,
+        "impact_analysis" => Tool::Impact,
+        "resolve_callsite" => Tool::Callsite,
+        "audit_mod" => Tool::Audit,
+        "asset_audit" => Tool::Assets,
+        "release_check" => Tool::Release,
+        "analyze_logs" => Tool::Logs,
+        "diagnose_log" => Tool::Diagnose,
         "batch" => Tool::Batch,
         "dependencies" => Tool::Dependencies,
         "check_call" => Tool::Call,
@@ -93,29 +124,17 @@ fn native_request(params: &Value) -> Option<(Arguments, Tool)> {
         "describe_class" => Tool::Describe,
         "inheritance" => Tool::Inheritance,
         "check_method" => Tool::Check,
-        _ => return None,
+        _ => return Err(format!("unknown tool {name:?}")),
     };
-    let args: Arguments =
-        serde_json::from_value(params.get("arguments").cloned().unwrap_or(json!({}))).ok()?;
-    if matches!(method, Tool::Batch)
-        && args.jobs.len() <= 16
-        && args.jobs.iter().any(|job| {
-            matches!(
-                job["name"].as_str(),
-                None | Some("batch" | "refresh_index" | "index_stats")
-            ) || native_request(job).is_none()
-        })
-    {
-        return None;
+    let mut arguments = params["arguments"].clone();
+    if arguments.is_null() {
+        arguments = json!({})
     }
-    if matches!(method, Tool::Context | Tool::Map | Tool::Read) {
-        return Some((args, method));
+    if let Some(map) = arguments.as_object_mut() {
+        map.retain(|_, v| !v.is_null());
     }
-    if matches!(method, Tool::Symbols) && (!args.class.is_empty() || !args.path.is_empty()) {
-        return None;
-    }
-    ((args.path.is_empty() || args.path == ".") && args.query.is_ascii() && args.class.is_ascii())
-        .then_some((args, method))
+    let args = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
+    Ok((args, method))
 }
 
 #[derive(Default)]
@@ -153,7 +172,6 @@ impl Snapshot {
 struct Session {
     roots: Vec<PathBuf>,
     lookups: AtomicU64,
-    initialized: AtomicBool,
     snapshot: Mutex<Snapshot>,
     writer: Mutex<()>,
 }
@@ -166,11 +184,16 @@ impl Session {
             }
             let mut results = vec![];
             for job in args.jobs {
-                let (a, t) = native_request(&job).ok_or("invalid batch job")?;
-                results.push(match self.lookup(a, t) {
-                    Ok(result) => json!({"name":job["name"],"result":result}),
-                    Err(error) => json!({"name":job["name"],"error":error}),
-                });
+                if matches!(job["name"].as_str(), Some("refresh_index" | "batch")) {
+                    results.push(json!({"error":"nested batch and refresh not allowed"}));
+                    continue;
+                }
+                results.push(
+                    match native_request(&job).and_then(|(a, t)| self.lookup(a, t)) {
+                        Ok(result) => json!({"name":job["name"],"result":result}),
+                        Err(error) => json!({"name":job["name"],"error":error}),
+                    },
+                );
             }
             return Ok(json!({"results":results}));
         }
@@ -185,6 +208,12 @@ impl Session {
             Tool::Describe | Tool::Inheritance if args.class.is_empty() => {
                 return Err("class required".into())
             }
+            Tool::Call
+                if !ddm_core::references::valid_ident(&args.class)
+                    || !ddm_core::references::valid_ident(&args.query) =>
+            {
+                return Err("class and query must be identifiers".into())
+            }
             Tool::Check if args.query.is_empty() || args.class.is_empty() => {
                 return Err("class and query required".into())
             }
@@ -193,13 +222,44 @@ impl Session {
         if matches!(tool, Tool::Refs) && !ddm_core::references::valid_ident(&args.query) {
             return Err("query must be a method identifier".into());
         }
-        if matches!(tool, Tool::Read) {
-            return ddm_core::source::read_source(&self.roots, &args.path, args.from, args.to);
-        }
-        let scope = if matches!(tool, Tool::Map) && !args.path.is_empty() {
-            Some(ddm_core::source::resolve(&self.roots, &args.path)?)
-        } else {
-            None
+        let roots = &self.roots;
+        let path = &args.path;
+        let limit = args.limit;
+        let resolve = || ddm_core::source::resolve(roots, path);
+        let git_refresh = matches!(tool, Tool::Changed | Tool::Review);
+        let scope = match tool {
+            Tool::Read => return ddm_core::source::read_source(roots, path, args.from, args.to),
+            Tool::Audit => return ddm_core::audits::audit_mod(roots, path, limit),
+            Tool::Assets => return ddm_core::audits::asset_audit(roots, path, limit, &args.prefix),
+            Tool::Release => {
+                return ddm_core::audits::release_check(roots, path, limit, &args.workshop_id)
+            }
+            Tool::Logs => return ddm_core::logs::analyze_logs(roots, path, limit),
+            Tool::Diagnose if path.is_empty() || path == "." => {
+                return Err("path to a log file is required".into())
+            }
+            Tool::Validate => Some(resolve()?),
+            Tool::Changed | Tool::Review => {
+                let root = resolve()?;
+                if !root.join(".git").exists() {
+                    return Err("path must be a Git working-tree root".into());
+                }
+                None
+            }
+            Tool::Callsite => {
+                if path.is_empty() || !(1..=100_000_000).contains(&args.from) {
+                    return Err("path and valid from line required".into());
+                }
+                Some(resolve()?)
+            }
+            Tool::Impact
+                if !ddm_core::references::valid_ident(&args.class) || args.class.len() > 256 =>
+            {
+                return Err("class must be an identifier".into())
+            }
+            Tool::Map | Tool::Symbols if !path.is_empty() => Some(resolve()?),
+            Tool::Refs | Tool::Impact if !path.is_empty() && path != "." => Some(resolve()?),
+            _ => None,
         };
         let context = if matches!(tool, Tool::Context) {
             Some(ddm_core::ContextQuery::new(
@@ -221,10 +281,10 @@ impl Session {
                 None,
             ));
         }
-        if explicit || !self.snapshot.lock().unwrap().fresh() {
+        if explicit || git_refresh || !self.snapshot.lock().unwrap().fresh() {
             let _guard = self.writer.lock().unwrap();
             let mut state = self.snapshot.lock().unwrap();
-            if explicit || !state.fresh() {
+            if explicit || git_refresh || !state.fresh() {
                 state.refreshing = true;
                 let previous = state.index.clone();
                 drop(state);
@@ -245,7 +305,6 @@ impl Session {
                     .format(&time::format_description::well_known::Rfc3339)
                     .unwrap();
                 state.index = Arc::new(next);
-                self.initialized.store(true, Ordering::Release);
                 if explicit {
                     return Ok(state.stats(
                         &self.roots,
@@ -257,47 +316,71 @@ impl Session {
         }
         let index = self.snapshot.lock().unwrap().index.clone();
         let result = match tool {
-            Tool::Stats | Tool::Refresh | Tool::Batch | Tool::Read => unreachable!(),
-            Tool::Map => Ok(index.project_map(&self.roots, scope.as_deref(), args.limit)),
-            Tool::Context => index.get_context(context.as_ref().unwrap()),
-            Tool::Dependencies => index.dependencies(&args.class, args.limit),
-            Tool::Call => {
-                let response = index.check_call(
-                    &args.class,
-                    &args.query,
-                    args.argc,
-                    args.argument_types,
-                    args.limit,
-                )?;
-                self.lookups.fetch_add(1, Ordering::Relaxed);
-                return Ok(response);
+            Tool::Stats
+            | Tool::Refresh
+            | Tool::Batch
+            | Tool::Read
+            | Tool::Logs
+            | Tool::Audit
+            | Tool::Assets
+            | Tool::Release => unreachable!(),
+            Tool::Validate => index.validate_enforce(scope.as_deref().unwrap(), limit)?,
+            Tool::Changed => {
+                let result = index.validate_changed(roots, path, limit)?;
+                if let Some(rows) = result["results"].as_array() {
+                    let count = rows
+                        .iter()
+                        .filter(|r| matches!(r["status"].as_str(), Some("checked" | "not_indexed")))
+                        .count();
+                    self.lookups.fetch_add(count as u64, Ordering::Relaxed);
+                }
+                return Ok(result);
             }
-            Tool::Symbols => {
-                let response = index.search_symbols(
-                    &args.query,
-                    &args.kind,
-                    args.limit,
-                    args.offset,
-                    args.budget_bytes,
-                )?;
-                self.lookups.fetch_add(1, Ordering::Relaxed);
-                return Ok(response);
+            Tool::Review => return index.review_diff(roots, path, limit),
+            Tool::Impact => {
+                index.impact_analysis(&args.class, &args.query, scope.as_deref(), limit)?
             }
-            Tool::Refs => index.find_references(&args.query, args.limit),
+            Tool::Callsite => {
+                index.resolve_callsite(scope.as_deref().unwrap(), args.from, &args.query, limit)?
+            }
+            Tool::Diagnose => index.diagnose_log(roots, path, limit)?,
+            Tool::Map => index.project_map(roots, scope.as_deref(), limit),
+            Tool::Context => index.get_context(context.as_ref().unwrap())?,
+            Tool::Dependencies => {
+                return index.dependencies(&args.class, limit).map_err(String::from)
+            }
+            Tool::Call => index.check_call(
+                &args.class,
+                &args.query,
+                args.argc,
+                args.argument_types,
+                limit,
+            )?,
+            Tool::Symbols => index.scoped_symbols(
+                &args.query,
+                &args.kind,
+                limit,
+                args.offset,
+                args.budget_bytes,
+                (&args.class, scope.as_deref()),
+            )?,
+            Tool::Refs => index.scoped_references(&args.query, limit, scope.as_deref())?,
             Tool::Class | Tool::Method => index.find(
                 &args.query,
                 matches!(tool, Tool::Method),
                 &args.class,
                 args.exact,
-                args.limit,
-            ),
-            Tool::Describe => index.describe(&args.class, args.limit),
-            Tool::Inheritance => index.inheritance(&args.class, args.limit),
-            Tool::Check => index.check_method(&args.class, &args.query),
-        }?;
-        if !matches!(tool, Tool::Check | Tool::Dependencies) {
-            self.lookups.fetch_add(1, Ordering::Relaxed);
-        }
+                limit,
+            )?,
+            Tool::Describe => index.describe(&args.class, limit)?,
+            Tool::Inheritance => index.inheritance(&args.class, limit)?,
+            Tool::Check => {
+                return index
+                    .check_method(&args.class, &args.query)
+                    .map_err(String::from)
+            }
+        };
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         Ok(result)
     }
 }
@@ -336,31 +419,13 @@ async fn main() -> io::Result<ExitCode> {
     let Some(roots) = strings.as_deref().and_then(native_roots) else {
         return Ok(exit_code(backend.status()?));
     };
-    let mut child = backend
-        .env("DDM_RUST_BRIDGE", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
-    let relay = thread::spawn(move || -> io::Result<()> {
-        let mut out = BufReader::new(output);
-        let mut line = vec![];
-        loop {
-            line.clear();
-            if out.read_until(b'\n', &mut line)? == 0 {
-                return Ok(());
-            }
-            io::stdout().lock().write_all(&line)?;
-        }
-    });
-    let mut native = Some(Arc::new(Session {
+    let protocol: Value = serde_json::from_str(include_str!("protocol.json"))?;
+    let native = Arc::new(Session {
         roots,
         lookups: AtomicU64::new(0),
-        initialized: AtomicBool::new(false),
         snapshot: Mutex::default(),
         writer: Mutex::new(()),
-    }));
+    });
     let pending: Pending = Default::default();
     let slots = Arc::new(Semaphore::new(4));
     let mut tasks = JoinSet::new();
@@ -377,21 +442,12 @@ async fn main() -> io::Result<ExitCode> {
         if buf.len() == 4 << 20 && !buf.ends_with(b"\n") {
             break;
         }
-        // Once Rust jobs have drained, preserve all subsequent JSON-RPC frames
-        // byte-for-byte, including opaque request IDs.
-        if native.is_none() && pending.lock().unwrap().is_empty() {
-            pipe.write_all(&buf)?;
-            continue;
-        }
         let Ok(req) = serde_json::from_slice::<Value>(&buf) else {
             send(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             )?;
             continue;
         };
-        if req["method"] == "ddm/internal/handoff" && req.get("id").is_none() {
-            continue;
-        }
         let method = req["method"].as_str().unwrap_or("");
         let Some(id) = req.get("id") else {
             if method == "notifications/cancelled" {
@@ -402,15 +458,26 @@ async fn main() -> io::Result<ExitCode> {
                     }
                 }
             }
-            pipe.write_all(&buf)?;
             continue;
         };
-        if method == "ping" {
-            send(json!({"jsonrpc":"2.0","id":id,"result":{}}))?;
-            continue;
-        }
         if method != "tools/call" {
-            pipe.write_all(&buf)?;
+            if let Some(template) = protocol.get(method) {
+                let mut result = template.clone();
+                if method == "initialize" {
+                    let version = &req["params"]["protocolVersion"];
+                    if matches!(
+                        version.as_str(),
+                        Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")
+                    ) {
+                        result["protocolVersion"] = version.clone();
+                    }
+                }
+                send(json!({"jsonrpc":"2.0","id":id,"result":result}))?;
+            } else {
+                send(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+                )?;
+            }
             continue;
         }
         let k = key(id);
@@ -427,24 +494,8 @@ async fn main() -> io::Result<ExitCode> {
             send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message}}))?;
             continue;
         }
-        let (Some(session), Some((args, tool))) = (&native, native_request(&req["params"])) else {
-            // Once full analysis is needed, every subsequent query sees the same
-            // Go generation, including explicit refreshes and nested batch jobs.
-            if let Some(old) = native.take() {
-                let warm = old.initialized.load(Ordering::Acquire)
-                    && req["params"]["name"] != "refresh_index";
-                let lookups = old.lookups.load(Ordering::Relaxed);
-                drop(old);
-                writeln!(
-                    pipe,
-                    "{}",
-                    json!({"jsonrpc":"2.0","method":"ddm/internal/handoff","params":{"lookups":lookups,"warm":warm}})
-                )?;
-            }
-            pipe.write_all(&buf)?;
-            continue;
-        };
-        let session = session.clone();
+        let job = native_request(&req["params"]);
+        let session = native.clone();
         let k = k.unwrap();
         let id = id.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -458,7 +509,7 @@ async fn main() -> io::Result<ExitCode> {
                 return Ok(());
             }
             let result = tokio::task::spawn_blocking(move || {
-                session.lookup(args, tool).and_then(compact)
+                job.and_then(|(args,tool)|session.lookup(args,tool)).and_then(compact)
             }).await.map_err(io::Error::other)?;
             active.lock().unwrap().remove(&k);
             if !cancel.load(Ordering::Acquire) {
@@ -469,12 +520,10 @@ async fn main() -> io::Result<ExitCode> {
             Ok::<_,io::Error>(())
         });
     }
-    drop(pipe);
     while let Some(done) = tasks.join_next().await {
         done.map_err(io::Error::other)??
     }
-    relay.join().unwrap()?;
-    Ok(exit_code(child.wait()?))
+    Ok(ExitCode::SUCCESS)
 }
 
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {

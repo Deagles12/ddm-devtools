@@ -15,3 +15,5 @@ walkdir = "2"
 time = { version = "0.3", features = ["formatting"] }
 sha2 = "0.10"
 pathdiff = "0.2"
+regex="1"
+quick-xml="0.38"

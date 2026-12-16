@@ -34,3 +34,4 @@ jobs:
           go build -o "rust/target/release/ddm-go$suffix" .
           python3 -B rust/tests/parity.py "rust/target/release/ddm-go$suffix" "rust/target/release/ddm-core$suffix"
           python3 -B rust/tests/context.py "rust/target/release/ddm-go$suffix" "rust/target/release/ddm-core$suffix"
+          python3 -B rust/tests/remaining.py "rust/target/release/ddm-go$suffix" "rust/target/release/ddm-core$suffix"
