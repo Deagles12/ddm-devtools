@@ -17,3 +17,4 @@ SHA256SUMS.txt
 *.sqlite3
 *.log
 .work/
+/rust/target/

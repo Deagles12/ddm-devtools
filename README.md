@@ -2,6 +2,8 @@
 
 **Local DayZ source intelligence for mod developers and AI coding agents.**
 
+This branch contains an [opt-in Rust core](rust/README.md) and [Go versus Rust benchmarks](rust/BENCHMARKS.md). The default installation continues to use Go.
+
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 ![Platform](https://img.shields.io/badge/Windows-x64-2563EB?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-25%20tools-475569?style=flat-square)

@@ -23,3 +23,13 @@ jobs:
         run: |
           ./portable.ps1
           pwsh -NoProfile -File ./test-install.ps1
+      - name: Rust core tests and MCP parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          cargo test --locked --manifest-path rust/Cargo.toml
+          cargo build --locked --release --manifest-path rust/Cargo.toml
+          go build -o "rust/target/release/ddm-go$suffix" .
+          python3 -B rust/tests/parity.py "rust/target/release/ddm-go$suffix" "rust/target/release/ddm-core$suffix"
