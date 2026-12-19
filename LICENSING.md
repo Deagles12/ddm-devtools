@@ -1,0 +1,65 @@
+# Licensing scope
+
+[MITNC-1.0](LICENSE) applies only to original material owned by Deagles12 in the files explicitly listed here. It does not cover third-party contributions, code, data, media, assets, trademarks, or dependencies, including where they appear in a listed file. Existing third-party notices and terms are unchanged. Unlisted files are not relicensed by this change.
+
+## Covered files
+
+- `assets.go`
+- `assets_test.go`
+- `benchmark.go`
+- `benchmark_test.go`
+- `callsite.go`
+- `callsite_test.go`
+- `context.go`
+- `context_candidates_test.go`
+- `context_efficiency_test.go`
+- `context_test.go`
+- `core_optimization_test.go`
+- `daemon.go`
+- `index_delta.go`
+- `index_parse.go`
+- `index_parse_test.go`
+- `index_watch.go`
+- `index_watch_test.go`
+- `intelligence.go`
+- `intelligence_test.go`
+- `mcp_cancel_test.go`
+- `mcp_concurrent_test.go`
+- `mcp_pool.go`
+- `optimization_test.go`
+- `performance_test.go`
+- `rank_cache.go`
+- `refresh_concurrent_test.go`
+- `review.go`
+- `review_test.go`
+- `rust/src/audits.rs`
+- `rust/src/calls.rs`
+- `rust/src/callsite.rs`
+- `rust/src/context.rs`
+- `rust/src/git_tools.rs`
+- `rust/src/impact.rs`
+- `rust/src/lib.rs`
+- `rust/src/logs.rs`
+- `rust/src/main.rs`
+- `rust/src/parser.rs`
+- `rust/src/references.rs`
+- `rust/src/relations.rs`
+- `rust/src/scan.rs`
+- `rust/src/source.rs`
+- `rust/src/symbols.rs`
+- `rust/src/validate.rs`
+- `rust/tests/snapshot.rs`
+- `rust_compare_test.go`
+- `semantic.go`
+- `semantic_context.go`
+- `semantic_context_test.go`
+- `symbol_lexicon.go`
+- `symbol_lexicon_test.go`
+- `symbols.go`
+- `symbols_test.go`
+- `v3_test.go`
+- `watch_queue.go`
+- `watcher_other.go`
+- `watcher_windows.go`
+- `workflow.go`
+- `workflow_test.go`
