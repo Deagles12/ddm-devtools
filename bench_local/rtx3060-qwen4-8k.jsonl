@@ -1,0 +1,23 @@
+{"ddm_sha256": "09a8c1267e5a5557f4af58ae80af79cf043dda0d0dca0984df72817c0837c0a0", "gpu": ["NVIDIA GeForce RTX 3060, 12288, 616.92"], "max_tokens": 96, "model": "qwen4-heretic-iq2s:free", "parallel": 1, "platform": "Windows-10-10.0.26300-SP0", "port": 8214, "protocol": 1, "python": "3.10.0", "repeat": 5, "runner_sha256": "d8d2d507bb76270de28b47774a2f01c07afa85a4892b910866c30aeb0fa68f07", "runtime_sha256": "b0d4e9bca17a823753905d8aa49218fdb7f7fcad15318150362c542c8d4816f3", "seed": 42, "settings_sha256": "a7270453b010c0f298dc5da6026535f9274a2d41ef2c09765d8044e96b5a8a5d", "temperature": 0, "timeout_s": 90, "type": "manifest", "weights": [{"name": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ2_S-00001-of-00002.gguf", "sha256": "776e6941082462f770ad3b78523d662c214f7e0211db0b4a50e383bde25b7d95"}, {"name": "Qwen4-35B-A3B-Uncensored-Heretic-v2-GSQ-RCO-IQ2_S-00002-of-00002.gguf", "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"}, {"name": "trunk40.gguf", "sha256": "fc68184e6b01e7f6664d1b2dc6c808196d891447cb5b52f2c7d022ccafbbe995"}, {"name": "experts.prof", "sha256": "2d2b771dcf90d3a9d56b0ebb4180717eade94adbf4392308dfe90782040a292c"}]}
+{"case": "class_hit", "seconds": 0.8439999999991414, "success": true, "tokens": 78, "tool_ok": true, "type": "first_request"}
+{"case": "class_hit", "repeat": 0, "seconds": 0.1400000000012369, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "near_miss", "repeat": 0, "seconds": 0.6719999999986612, "success": true, "tokens": 79, "tool_ok": true, "type": "attempt"}
+{"case": "base_hit", "repeat": 0, "seconds": 0.40600000000085856, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "prefix_only", "repeat": 0, "seconds": 0.39099999999962165, "success": true, "tokens": 77, "tool_ok": true, "type": "attempt"}
+{"case": "class_hit", "repeat": 1, "seconds": 0.39099999999962165, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "near_miss", "repeat": 1, "seconds": 0.375, "success": true, "tokens": 79, "tool_ok": true, "type": "attempt"}
+{"case": "base_hit", "repeat": 1, "seconds": 0.40600000000085856, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "prefix_only", "repeat": 1, "seconds": 0.4220000000004802, "success": true, "tokens": 77, "tool_ok": true, "type": "attempt"}
+{"case": "class_hit", "repeat": 2, "seconds": 0.4059999999990396, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "near_miss", "repeat": 2, "seconds": 0.4529999999995198, "success": true, "tokens": 79, "tool_ok": true, "type": "attempt"}
+{"case": "base_hit", "repeat": 2, "seconds": 0.39100000000144064, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "prefix_only", "repeat": 2, "seconds": 0.3899999999994179, "success": true, "tokens": 77, "tool_ok": true, "type": "attempt"}
+{"case": "class_hit", "repeat": 3, "seconds": 0.46899999999914144, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "near_miss", "repeat": 3, "seconds": 0.40600000000085856, "success": true, "tokens": 79, "tool_ok": true, "type": "attempt"}
+{"case": "base_hit", "repeat": 3, "seconds": 0.375, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "prefix_only", "repeat": 3, "seconds": 0.46899999999914144, "success": true, "tokens": 77, "tool_ok": true, "type": "attempt"}
+{"case": "class_hit", "repeat": 4, "seconds": 0.4850000000005821, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "near_miss", "repeat": 4, "seconds": 0.43699999999989814, "success": true, "tokens": 79, "tool_ok": true, "type": "attempt"}
+{"case": "base_hit", "repeat": 4, "seconds": 0.43800000000010186, "success": true, "tokens": 78, "tool_ok": true, "type": "attempt"}
+{"case": "prefix_only", "repeat": 4, "seconds": 0.43699999999989814, "success": true, "tokens": 77, "tool_ok": true, "type": "attempt"}
+{"api_cost_usd_per_successful_task": 0, "attempts": 20, "elapsed_s": 8.359000000000378, "latency_s_p50": 0.40600000000085856, "latency_s_p95_nearest_rank": 0.4850000000005821, "successes": 20, "successful_tasks_per_hour": 8613.470510826264, "tokens_per_successful_task": 78.0, "tool_call_success_rate": 1.0, "type": "summary"}
