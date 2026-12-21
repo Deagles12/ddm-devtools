@@ -1,7 +1,7 @@
 name: Security
 on:
   push:
-    branches: [main, security/trust-050]
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
