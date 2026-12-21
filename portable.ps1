@@ -6,7 +6,7 @@ try {
     $goRoot = go env GOROOT
     if ($LASTEXITCODE) { throw 'Go distribution not found' }
     $stage = New-Item -ItemType Directory -Path ".work/portable-$([guid]::NewGuid())" -Force
-    foreach ($name in 'ddm-devtools.exe','SHA256SUMS.txt','install.ps1','SKILL.md','README.md','CHANGELOG.md','examples') {
+    foreach ($name in 'ddm-devtools.exe','SHA256SUMS.txt','install.ps1','SKILL.md','README.md','SECURITY.md','CHANGELOG.md','examples') {
         Copy-Item -LiteralPath $name -Destination $stage.FullName -Recurse
     }
     foreach ($notice in 'LICENSE','PATENTS') {
