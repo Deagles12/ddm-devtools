@@ -417,6 +417,8 @@ See [CHANGELOG.md](CHANGELOG.md) for implementation history and [SKILL.md](SKILL
 
 ## Distribution and security
 
+See the [security policy](SECURITY.md) for private reporting, trust boundaries and Windows ZIP verification. The portable workflow produces build provenance and an SPDX inventory for manual runs and v-prefixed tags. It does not publish releases.
+
 DDM DevTools indexes locally installed or separately obtained DayZ source files; do not include proprietary game scripts or assets in public contributions. Keep API tokens, private project paths and logs out of issues and sample configurations. The MCP server is intended for local, trusted clients. Report suspected vulnerabilities privately to the maintainer.
 
 ## Resources
